@@ -1,17 +1,25 @@
 # Web3User Permission Lab — Engineering Status & Roadmap
 
-**Snapshot date:** 28 November 2026 (Post-PR #9 merge synchronization)  
+**Snapshot date:** 29 November 2026 (Repository, Website & Cloudflare Synchronization)  
 **Primary branch:** `main` (`PR #9` merged from `feature/m13-d-stage-2b3-multinode`)  
-**`main` HEAD:** `22f02e5715d0271ac273f2581e877ba98f01d029` (PR #9 merge; includes Stage 2-B.3 `etcd` test harness, AWS S3 adapter, and funding artifacts)  
+**`main` HEAD:** `7f970ef17baa38e7084b8787c22d619634f05849` (following PR #9 merge `22f02e5715d0271ac273f2581e877ba98f01d029`)  
 **Public release tag:** `v0.1.0-rc.1` (historical; not the current `main` head)  
 
 ## Current state
 
-The project has progressed beyond the M6-era status currently published on the website. The repository history contains milestones through M13-C.1 on `main`, with the M13-D durable-witness / consensus foundation committed on the development branch. The DR-2B Linux container verification harness has been accepted, Phase 1-A source protection has been pushed, public repository secret scanning and Git hygiene hardening have been pushed (`ec76386`), M13-D Stage 2-A.2 single-node real-etcd integration has been formally accepted, and **FN-SEC-01 (Production Readiness: Cloud KMS/HSM Signing Adapter — Steps 1–4)** has been formally accepted, committed, and pushed to `origin/feature/m13-d-consensus` (`ef21964`).
+The project is on `main` with milestones M0–M13-C.1, **FN-SEC-01 (Cloud KMS/HSM Signing Adapter — Steps 1–4)**, and **M13-D Stages 2-B.1, 2-B.2, and 2-B.3** merged. `BLK-01` is closed; `BLK-02` through `BLK-12` remain open. Both `https://web3user.tech` and `https://docs.web3user.tech` serve the identical static preview HTML via Cloudflare Worker `super-tree-7537` (informational preview and client-side JavaScript demo only, not a hosted production backend).
 
 ### Latest verified evidence
 
-- **Full repository regression suite (HEAD `ef21964`):** **37 test files passed; 760 tests passed; 0 failures; 0 pending; 0 todo** in Vitest v5.0.5 (`step4-full-suite-run.json`).
+- **Full repository regression suite (`main`):** **54 test files; 985 passed; 6 skipped; 0 failures** in Vitest (where the 6 skipped tests are environment-gated live AWS S3 integration tests in `test/witness/aws-s3-adapter.real.test.ts`).
+- **GitHub Actions CI & CodeQL (`7f970ef`):** CI run `46179277347` (`success`) and CodeQL Advanced run `46179277297` (`success`).
+- **Cloud KMS qualification (`FN-SEC-01`):** AWS KMS and GCP Cloud KMS signer adapters are implemented and verified in CI against mock service contracts; live AWS/GCP KMS validation remains open under `BLK-03`.
+- **Stage 2-B.3 qualification:** Merged in PR #9 (`22f02e5`); provides a 3-node real-`etcd` test harness, loopback fault proxy, and AWS S3 adapter (harness and adapter work only—not a production multi-node Raft cluster, which remains open under Stage 3-A / `BLK-08`).
+- **External security audit:** Remains open under `BLK-10`.
+- **Historical milestone baselines (preserved for traceability):**
+  - *Stage 2-B.1.1 accepted baseline:* 39 test files, 806 passed, 0 failures.
+  - *FN-SEC-01 Step 4 (`ef21964`):* 37 test files, 760 passed, 0 failures (`step4-full-suite-run.json`).
+  - *DR-2B Docker Compose Linux baseline:* 32 test files, 655 passed, 0 failures.
 - **FN-SEC-01 Hermetic PostgreSQL E2E suite:** **1 test file; 9 tests passed; 0 failures** in `test/witness/cloud-kms-e2e-pipeline.test.ts` (verifying Path B1 replay idempotency, Path B2 engine crash reconciliation, single-key trust-anchor enforcement, key rotation, and adversarial error mappings against genuine local PostgreSQL 16 on `127.0.0.1:5432`).
 - **Cloud KMS signer unit & integration test suites:**
   - `test/witness/cloud-kms-signer.test.ts`: 38 tests passed (AWS/GCP signer retry budgets, CRC32C, state machine).

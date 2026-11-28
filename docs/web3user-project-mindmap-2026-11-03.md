@@ -1,11 +1,11 @@
 # Web3User Permission Lab — System Mindmap & Engineering Roadmap
 
-**Status snapshot:** 23 November 2026 (Updated from 3 November 2026 baseline)  
+**Status snapshot:** 29 November 2026 (Updated from 3 November 2026 baseline)  
 **Repository:** `syedsenterprises/Web3User-Permission-Lab`  
-**Development branch:** `feature/m13-d-consensus`  
-**Development HEAD:** `ef219646ce8dbcfb3f6e9120fb2c365a4119f119`  
-**Public release tag:** `v0.1.0-rc.1` (historical release-candidate tag; not the current development HEAD)  
-**Status:** M0–M13-C.1 implementation history; M13-D foundation committed; DR-2B container verification accepted; Phase 1-A source-protection commit pushed; security hygiene commit pushed (`ec76386`); M13-D Stage 2-A.2 single-node real-etcd integration accepted; **FN-SEC-01 (Production Readiness: Cloud KMS/HSM Signing Adapter — Steps 1–4) accepted, committed, and pushed (`ef21964`)**.  
+**Primary branch:** `main` (`PR #9` merged)  
+**`main` HEAD:** `7f970ef17baa38e7084b8787c22d619634f05849`  
+**Public release tag:** `v0.1.0-rc.1` (historical release-candidate tag; not the current `main` HEAD)  
+**Status:** M0–M13-C.1, **FN-SEC-01** (Cloud KMS/HSM Signing Adapter, mock-verified in CI; live `BLK-03` open), and **M13-D Stages 2-B.1, 2-B.2, and 2-B.3** (3-node real-`etcd` test harness & AWS S3 adapter; not production Raft) merged on `main`. Regression suite: **985 passed, 6 env-gated live S3 skipped, 0 failures across 54 test files**. CI (`46179277347`) and CodeQL (`46179277297`) passing. `BLK-01` closed; `BLK-02`–`BLK-12` open.  
 **Important:** This is a development-stage, off-chain authorization SDK. It is not a production wallet, hosted authorization API, transaction broadcaster, custody system, or independently audited security product.  
 
 ---
