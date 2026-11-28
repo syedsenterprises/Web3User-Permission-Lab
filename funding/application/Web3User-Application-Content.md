@@ -4,11 +4,10 @@
 **Organization / Entity:** Syed's Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
 **Email:** info@syedsenterprises.org  
 **Project Name:** Web3User Permission Lab  
-**Production Domain:** [https://web3user.tech](https://web3user.tech)  
-**Documentation:** [https://docs.web3user.tech](https://docs.web3user.tech)  
+**Static Preview Domains:** [https://web3user.tech](https://web3user.tech) & [https://docs.web3user.tech](https://docs.web3user.tech) (identical static preview served via Cloudflare Worker `super-tree-7537`)  
 **GitHub Repository:** `https://github.com/syedsenterprises/Web3User-Permission-Lab`  
 **Application Category:** Developer Tools, Infrastructure & Blockchain Security  
-**Date of Submission:** 24 November 2026 (Updated 28 November 2026)
+**Date of Submission:** 28 November 2026
 
 ---
 
@@ -18,7 +17,7 @@
 
 It functions as an embeddable, policy-driven cryptographic guard between high-risk transaction generation (dApps, autonomous AI agents, operational backend workers, or payment systems) and signing keys. Rather than granting unconstrained signing authority to automated software processes, Web3User deterministically evaluates candidate transaction payloads against declarative policies—enforcing recipient address whitelists, per-action spending ceilings, cumulative budget caps across fixed UTC time windows (hourly and daily), and monotonic time bounds.
 
-Once evaluated, Web3User issues single-use signed authorization envelopes (Ed25519) utilizing Cloud Key Management Systems (AWS KMS and GCP Cloud KMS) or local test signers. When Cloud KMS signers are used, master private keys remain inside the remote cloud KMS and **never enter Node.js application RAM**, returning normalized RFC 8410 raw 64-byte signatures. The SDK enforces single-use replay protection through transactional SQLite Write-Ahead Logging (WAL) and includes an independently audited pure state machine reducer designed for distributed consensus tracking.
+Once evaluated, Web3User issues single-use signed authorization envelopes (Ed25519) utilizing Cloud Key Management Systems (AWS KMS and GCP Cloud KMS) or local test signers. When configured with a live Cloud KMS service, master private keys remain inside the remote cloud KMS and **never enter Node.js application RAM**, returning normalized RFC 8410 raw 64-byte signatures (in CI, these adapters are verified against mock service contracts; live AWS/GCP KMS validation remains open under `BLK-03`). The SDK enforces single-use replay protection through transactional SQLite Write-Ahead Logging (WAL) and includes an internally reviewed pure state machine reducer designed for distributed consensus tracking.
 
 ---
 
@@ -36,16 +35,16 @@ Furthermore, while on-chain multi-signature smart contracts (such as Safe) provi
 
 ## Question 3: What is the current technical implementation status?
 
-Web3User is a functioning, pre-production (`v0.1.0-rc.1`, `private: true`) TypeScript software library backed by a **historical accepted milestone baseline of 806 passing tests across 39 test files (Stage 2-B.1.1)** and a **latest PR #9 local regression result of 985 passed, 6 skipped, 0 failures across 54 test files** (where the 6 skipped tests are environment-gated live AWS S3 integration tests in `test/witness/aws-s3-adapter.real.test.ts` that require live AWS credentials/buckets). Passing tests demonstrate deterministic local/mocked behavior across Linux and Windows environments; they do **not** constitute an independent security audit or proof of production readiness.
+Web3User is a functioning, pre-production (`v0.1.0-rc.1`, `private: true`) TypeScript software library backed by a **historical accepted milestone baseline of 806 passing tests across 39 test files (Stage 2-B.1.1)** and a **latest verified `main` regression result (22f02e5 / 29c2a52) of 985 passed, 6 skipped, 0 failures across 54 test files** (where the 6 skipped tests are environment-gated live AWS S3 integration tests in `test/witness/aws-s3-adapter.real.test.ts` that require live AWS credentials/buckets). Passing tests demonstrate deterministic local/mocked behavior across Linux and Windows environments; they do **not** constitute an independent security audit or proof of production readiness.
 
 Key completed and verified milestones include:
 1. **Core Policy Engine (Milestones 0–8):** Deterministic ERC-20 transfer calldata parsing (`0xa9059cbb`), parameter normalization, address whitelisting, and per-action limit enforcement.
 2. **Persistent Single-Use Replay Protection:** Transactional SQLite WAL mode (`BEGIN IMMEDIATE`) with immediate rollback and non-spinning contention handling. Multi-process concurrency tests using IPC rendezvous barriers demonstrate that under concurrent competition for the same authorization, exactly one process receives an ALLOW while concurrent attempts receive deterministic DENYs.
 3. **Cumulative Spending Budgets:** Fixed UTC hourly (3,600s) and daily (86,400s) window budget tracking preventing budget exhaustion or cross-window leakage.
 4. **Monotonic Clock Protection:** Subtraction-first safe integer TTL arithmetic and `ClockGuard` high-water mark anchoring preventing time-travel or system-clock skew attacks.
-5. **Cloud KMS Signer Adapters (Milestone FN-SEC-01):** Production-ready signer adapters for AWS KMS and Google Cloud KMS featuring RFC 8410 DER-to-raw 64-byte Ed25519 signature normalization, algorithm contract enforcement, and automated factory instantiation. In automated CI testing, these adapters are verified against mock service contracts matching cloud API specifications (dedicated live cloud HSM testing is a planned funded milestone).
-6. **Consensus Pure State Machine Reducer & Persistence (Milestone 13-D Stages 2-B.1, 2-B.2 & 2-B.3):** Stage 2-B.1 pure consensus reducer (11 action types, single-slot idempotency, atomic epoch transitions) and Stage 2-B.2 PostgreSQL consensus persistence, snapshot manager, and compaction coordinator are merged on `main` (PR #2, `BLK-01` closed). Stage 2-B.3 (PR #9) adds a 3-node real-`etcd` test harness, TCP loopback fault proxy, and AWS S3 snapshot adapter using the AWS SDK v3 default credential provider chain (test harness and adapter work only—not a production multi-node Raft deployment).
-7. **Client-Side Interactive Web Playground:** Operational in-browser policy demonstration deployed at `https://web3user.tech/#demo` featuring 9 representative scenario presets, live calldata ABI decoding, rule checklist verification, and copyable TypeScript code (runs client-side in JS/browser; no hosted API).
+5. **Cloud KMS Signer Adapters (Milestone FN-SEC-01):** Implemented signer adapters for AWS KMS and Google Cloud KMS featuring RFC 8410 DER-to-raw 64-byte Ed25519 signature normalization, algorithm contract enforcement, and automated factory instantiation. In automated CI testing, these adapters are verified against mock service contracts matching cloud API specifications (live AWS/GCP KMS validation remains open under `BLK-03`, and dedicated live cloud HSM testing is a planned funded milestone).
+6. **Consensus Pure State Machine Reducer & Persistence (Milestone 13-D Stages 2-B.1, 2-B.2 & 2-B.3):** Stage 2-B.1 pure consensus reducer (11 action types, single-slot idempotency, atomic epoch transitions) and Stage 2-B.2 PostgreSQL consensus persistence, snapshot manager, and compaction coordinator are merged on `main` (PR #2, `BLK-01` closed). Stage 2-B.3 (merged on `main` in PR #9, `22f02e5`) adds a 3-node real-`etcd` test harness, TCP loopback fault proxy, and AWS S3 snapshot adapter using the AWS SDK v3 default credential provider chain (test harness and adapter work only—not a production multi-node Raft deployment).
+7. **Client-Side Interactive Web Playground:** Client-side browser policy demonstration at `https://web3user.tech/#demo` (and mirrored identically at `https://docs.web3user.tech/#demo`) featuring 9 representative scenario presets, live calldata ABI decoding, rule checklist verification, and copyable TypeScript code (runs client-side in pure JavaScript; no hosted authorization backend).
 
 *Boundary Note & Open Production Blockers (`BLK-02`–`BLK-12`):* On-chain smart contract verification modules (ERC-4337 / ERC-7579), production multi-node Raft clusters (Stage 3-A, `BLK-08`), revocation freshness background sync (`BLK-02`), live cloud KMS/S3 validation (`BLK-03`, `BLK-07`), air-gapped key ceremony & DR drills (`BLK-04`, `BLK-05`), Postgres HA/observability (`BLK-06`, `BLK-09`), and an independent commercial security audit (`BLK-10`) remain open production gates, not operational production services.
 
@@ -112,7 +111,7 @@ The requested funding will be directly deployed across four critical technical a
 
 ## Question 7: What are the key future milestones on your roadmap?
 
-1. **Q1 2027 — Production Hardening & Open Blockers (`BLK-02`–`BLK-07`, `BLK-09`, `BLK-12`):** Complete revocation freshness background sync, live AWS/GCP KMS & S3 cloud validation, air-gapped backup key ceremony, cross-store DR drills, PostgreSQL HA/SSL/PITR, and observability baseline (building on Stage 2-B.2 merged on `main` and Stage 2-B.3 harness in PR #9).
+1. **Q1 2027 — Production Hardening & Open Blockers (`BLK-02`–`BLK-07`, `BLK-09`, `BLK-12`):** Complete revocation freshness background sync, live AWS/GCP KMS & S3 cloud validation, air-gapped backup key ceremony, cross-store DR drills, PostgreSQL HA/SSL/PITR, and observability baseline (building on Stage 2-B.2 and Stage 2-B.3 test harness merged on `main`).
 2. **Q2 2027 — Stage 3-A Production Multi-Node Raft Consensus Cluster (`BLK-08`):** Production deployment and stress-testing of distributed multi-node Raft clusters with automated leader election and partition tolerance.
 3. **Q3 2027 — Independent Commercial Audit & v1.0.0 Stable Release:** Complete third-party security audit and release the stable production SDK.
 4. **Q4 2027 — Multi-Chain & Account Abstraction Native Modules:** Launch official ERC-4337 paymaster and ERC-7579 session key validation plugins for Ethereum, Arbitrum, Base, and Polygon.

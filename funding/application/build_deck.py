@@ -170,7 +170,7 @@ p_tf = pill.text_frame
 p_tf.margin_left = Inches(0.18)
 p_tf.margin_top = Inches(0.06)
 p_p = p_tf.paragraphs[0]
-p_p.text = "◈ .TECH FUNDING APPLICATION · 24 NOV 2026"
+p_p.text = "◈ .TECH FUNDING APPLICATION · 28 NOV 2026"
 p_p.font.name = FONT_TITLE
 p_p.font.size = Pt(9)
 p_p.font.bold = True
@@ -216,16 +216,16 @@ add_card(slide1, Inches(0.8), c_y, c_w, c_h, "FOUNDER & ENTITY", [
 ], COLOR_LINE, COLOR_CYAN)
 
 add_card(slide1, Inches(4.84), c_y, c_w, c_h, "VERIFIED METRICS", [
-    "• 806/806 Baseline · 985 Passed / 6 Skipped (PR #9)",
-    "• FN-SEC-01 Cloud KMS Adapters Verified",
-    "• Stage 2-B.2 Merged · 2-B.3 Harness (PR #9)",
+    "• 806/806 Baseline · 985 Passed / 6 Skipped (main)",
+    "• FN-SEC-01 Cloud KMS (Mock-Verified in CI)",
+    "• Stage 2-B.2 & 2-B.3 Merged (22f02e5)",
     "• Pre-Production (BLK-02–BLK-12 Open)"
 ], COLOR_LINE, COLOR_GREEN)
 
-add_card(slide1, Inches(8.88), c_y, c_w, c_h, "PUBLIC URLS", [
-    "• Production: web3user.tech",
-    "• Documentation: docs.web3user.tech",
-    "• Interactive Demo: web3user.tech/#demo",
+add_card(slide1, Inches(8.88), c_y, c_w, c_h, "PUBLIC PREVIEW URLS", [
+    "• Static Preview: web3user.tech",
+    "• Identical Mirror: docs.web3user.tech",
+    "• Client-Side Demo: web3user.tech/#demo",
     "• Cloudflare Worker: super-tree-7537"
 ], COLOR_LINE, COLOR_GOLD)
 
@@ -329,8 +329,8 @@ add_card(slide3, Inches(6.76), p_y, p_w, p_h, "Single-Use Replay Guard", [
 ], COLOR_LINE, COLOR_GREEN)
 
 add_card(slide3, Inches(9.74), p_y, p_w, p_h, "Cloud KMS Signing", [
-    "• Remote Key Isolation: Master keys reside in remote AWS KMS or GCP Cloud KMS.",
-    "• Keys Never in RAM: Remote signing API returns only signatures; keys never touch app memory.",
+    "• Implemented Adapters: AWS KMS & GCP Cloud KMS (CI mock-verified; live BLK-03 open).",
+    "• Keys Never in RAM: When live KMS is configured, remote keys stay inside remote KMS.",
     "• RFC 8410 Normalization: Translates ASN.1 DER to raw 64-byte Ed25519 signatures.",
     "• Verifiable Receipts: Generates signed cryptographic authorization envelopes."
 ], COLOR_LINE, COLOR_PURPLE)
@@ -405,8 +405,8 @@ stages = [
     ], COLOR_GREEN),
     ("Stage 4: Signing", "Cloud KMS & Software Signers", [
         "Generates Ed25519 authorization artifact:",
-        "• Dispatched to AWS KMS, GCP KMS, or local",
-        "• Master keys remain in remote KMS",
+        "• AWS/GCP KMS adapters (CI mock-verified; BLK-03 open) or local signer",
+        "• When live KMS configured, keys stay in remote KMS",
         "• RFC 8410 DER-to-raw translation",
         "• Produces 64-byte Ed25519 signature"
     ], COLOR_PURPLE),
@@ -455,15 +455,15 @@ add_card(slide6, Inches(6.86), Inches(1.7), w_g, h_g, "2. Monotonic Clock & Temp
 ], COLOR_LINE, COLOR_BLUE)
 
 add_card(slide6, Inches(0.8), Inches(4.35), w_g, h_g, "3. Cloud KMS Signers (FN-SEC-01)", [
-    "• Native Cloud KMS Adapters: Production-ready AWS KMS and Google Cloud KMS adapters (verified in CI via mock service contracts).",
+    "• Native Cloud KMS Adapters: Implemented AWS KMS & GCP Cloud KMS adapters (verified in CI via mock contracts; live BLK-03 open).",
     "• RFC 8410 DER Normalization: Decodes ASN.1 SEQUENCE, r-value, and s-value into exact 64-byte raw signatures.",
-    "• Remote Signing Security: Keys remain inside remote KMS during signing; never enter Node.js application memory.",
+    "• Remote Signing Security: When configured with a live KMS service, keys stay in remote KMS (local test signers keep keys in RAM).",
     "• Key Boundary Enforcement: Validates key activation windows, retirement deadlines, and revoked state."
 ], COLOR_LINE, COLOR_PURPLE)
 
 add_card(slide6, Inches(6.86), Inches(4.35), w_g, h_g, "4. Consensus Reducer & Durable Witness", [
     "• Stage 2-B.1 & 2-B.2 Merged: Pure reducer (11 actions) & PostgreSQL consensus persistence/compaction on main.",
-    "• Stage 2-B.3 Harness (PR #9): 3-node real-etcd test harness, fault proxy & AWS S3 adapter (no static creds).",
+    "• Stage 2-B.3 Harness (22f02e5): 3-node real-etcd test harness, fault proxy & AWS S3 adapter (no static creds).",
     "• Planned Production Gates: Stage 3-A production Raft cluster (BLK-08) & revocation sync (BLK-02)."
 ], COLOR_LINE, COLOR_GOLD)
 
@@ -474,7 +474,7 @@ add_footer(slide6, 6)
 # ==============================================================================
 slide7 = prs.slides.add_slide(blank_layout)
 set_slide_background(slide7)
-add_header(slide7, "Empirical Validation & Testing", "806 Historical Baseline · 985 Passed, 6 Skipped (PR #9 · 54 Files)")
+add_header(slide7, "Empirical Validation & Testing", "806 Historical Baseline · 985 Passed, 6 Skipped (main · 54 Files)")
 
 # Top Metrics Banner
 stat_banner7 = slide7.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.8), Inches(1.55), Inches(11.733), Inches(1.2))
@@ -487,7 +487,7 @@ sb7_tf = stat_banner7.text_frame
 sb7_tf.margin_left = Inches(0.25)
 sb7_tf.margin_top = Inches(0.16)
 sb7_p0 = sb7_tf.paragraphs[0]
-sb7_p0.text = "985 Passed, 6 Env-Gated S3 Skipped, 0 Failures (54 Files · PR #9)"
+sb7_p0.text = "985 Passed, 6 Env-Gated S3 Skipped, 0 Failures (54 Files · main)"
 sb7_p0.font.name = FONT_TITLE
 sb7_p0.font.size = Pt(15)
 sb7_p0.font.bold = True
@@ -510,16 +510,16 @@ add_card(slide7, Inches(0.8), c7_y, c7_w, c7_h, "Multi-Process Concurrency Testi
     "• Replay Verification: Survives process restart and database reopen with single-use replay protection intact."
 ], COLOR_LINE, COLOR_CYAN)
 
-add_card(slide7, Inches(4.84), c7_y, c7_w, c7_h, "Cloud KMS Adapter Audits (FN-SEC-01)", [
-    "• Steps 1–4 Completed: Fully audited AWS KMS and GCP Cloud KMS signer adapters.",
+add_card(slide7, Inches(4.84), c7_y, c7_w, c7_h, "Cloud KMS Adapter Review (FN-SEC-01)", [
+    "• Steps 1–4 Implemented: Internal milestone review passed for AWS KMS & GCP Cloud KMS adapters (BLK-10 external audit open).",
     "• Mock Service Verification: Verified in CI against mock service contracts conforming to AWS and GCP API specifications.",
     "• Rigorous Adapter Tests: Tested RFC 8410 DER parsing, CRC32C checks, and fail-closed error handling (live cloud HSM audit is a planned roadmap step)."
 ], COLOR_LINE, COLOR_PURPLE)
 
-add_card(slide7, Inches(8.88), c7_y, c7_w, c7_h, "Consensus Reducer Audit (Stage 2-B.1)", [
+add_card(slide7, Inches(8.88), c7_y, c7_w, c7_h, "Consensus Reducer Review (Stage 2-B.1)", [
     "• Pure Reducer Function: Verified deterministic in-memory reducer handling 11 distinct consensus action types.",
     "• Atomic Epoch Boundaries: Verified leadership fencing and log index monotonicity.",
-    "• Independent Audit Accepted: Zero open architectural defects in state-machine-types.ts & state-machine.ts (Stage 2-B.1.1)."
+    "• Internal Milestone Review: Zero open defects in state-machine.ts (external audit BLK-10 remains open)."
 ], COLOR_LINE, COLOR_GOLD)
 
 add_footer(slide7, 7)
@@ -532,33 +532,33 @@ set_slide_background(slide8)
 add_header(slide8, "Market Sizing & Customer Segmentation", "Transparent Bottom-Up Developer Market Opportunity Model")
 
 # 3 Market Size Stat Cards
-m_y = Inches(1.55)
+m_y = Inches(1.5)
 m_w = Inches(3.64)
-m_h = Inches(1.4)
+m_h = Inches(1.75)
 
 add_card(slide8, Inches(0.8), m_y, m_w, m_h, "ADDRESSABLE DEVELOPERS", [
     "• ~50k total active Web3 devs (Electric Capital).",
     "• ~25k eligible devs (transaction/agent/wallet subset).",
-    "• ~3,500–5,000 teams (derivation: 5–7 devs/team)."
+    "• ~3,500–5,000 teams (5–7 devs/team hypothesis)."
 ], COLOR_LINE, COLOR_BLUE)
 
 add_card(slide8, Inches(4.84), m_y, m_w, m_h, "COMMERCIAL PRICING TIERS", [
-    "• Tier 1 (Developer): $1,200/yr ($100/mo) Cloud KMS & SQLite.",
+    "• Tier 1 (Dev): $1,200/yr ($100/mo) Cloud KMS & SQLite.",
     "• Tier 2 (Growth): $6,000/yr ($500/mo) consensus state.",
-    "• Tier 3 (Enterprise): $25,000/yr custom DSLs & compliance."
+    "• Tier 3 (Enterprise): $25,000/yr DSLs & compliance."
 ], COLOR_LINE, COLOR_CYAN)
 
 add_card(slide8, Inches(8.88), m_y, m_w, m_h, "ADOPTION HYPOTHESES (ARR)", [
     "• Blended ACV Hypothesis: $6,000/yr across tiers.",
-    "• Addressable Niche: ~$21M/yr (3,500 teams × $6k).",
-    "• Phase 1 (50–122 teams): $151k–$600k ARR hypothesis.",
-    "• Phase 2 (300–500 teams): $1.32M–$2.42M ARR hypothesis."
+    "• Addressable Niche: ~$21M/yr (3,500 × $6k).",
+    "• Phase 1 (50–122 teams): $151k–$600k ARR hyp.",
+    "• Phase 2 (300–500 teams): $1.32M–$2.42M ARR hyp."
 ], COLOR_LINE, COLOR_GOLD)
 
 # 4 Customer Segment Cards
-cs_y = Inches(3.2)
+cs_y = Inches(3.42)
 cs_w = Inches(2.78)
-cs_h = Inches(3.55)
+cs_h = Inches(3.33)
 
 add_card(slide8, Inches(0.8), cs_y, cs_w, cs_h, "Web3 Fintechs", [
     "• Profile: Payment gateways, neobanks, cross-border remittances.",
@@ -683,8 +683,8 @@ add_card(slide11, f_left, f_top, f_width, f_height, "Founder: Syed Shahed", [
     "• Role: Founder & Lead Architect",
     "• Core Architecture: Designed and implemented Web3User's deterministic policy evaluator, transactional SQLite WAL persistence, and cumulative window budgeting.",
     "• Cryptographic Integration: Implemented RFC 8410 DER-to-raw Ed25519 signature normalization and AWS/GCP Cloud KMS adapters (Milestone FN-SEC-01).",
-    "• Consensus Reducer: Implemented and audited the Milestone 13-D Stage 2-B.1 pure in-memory state machine reducer governing 11 action types.",
-    "• Empirical Test Rigor: 806/806 historical baseline (39 files); 985 passed, 6 env-gated S3 skipped (54 files, PR #9).",
+    "• Consensus Reducer: Implemented and internally reviewed the Milestone 13-D Stage 2-B.1 pure in-memory reducer (11 action types; BLK-10 open).",
+    "• Empirical Test Rigor: 806/806 historical baseline (39 files); 985 passed, 6 env-gated S3 skipped (54 files, main).",
     "• Direct Contact: info@syedsenterprises.org"
 ], COLOR_LINE, COLOR_CYAN)
 
@@ -697,7 +697,7 @@ r_height = Inches(5.0)
 add_card(slide11, r_left, r_top, r_width, r_height, "Milestone-Based Engineering Roadmap", [
     "✓ MERGED — M0–M13-C.1, FN-SEC-01 & Stage 2-B.1 / 2-B.2",
     "  • Core engine, Cloud KMS mock-verified adapters, consensus reducer & persistence (BLK-01 closed).",
-    "✓ PR #9 — Stage 2-B.3 Harness & AWS S3 Adapter (Not Production)",
+    "✓ MERGED (22f02e5) — Stage 2-B.3 Harness & S3 Adapter (Not Prod)",
     "  • 3-node real-etcd test harness, loopback fault proxy & S3 adapter (provider-chain auth).",
     "⏳ Q1 2027 — Production Hardening (BLK-02–07, BLK-09, BLK-12)",
     "  • Revocation sync, live KMS/S3 validation, air-gapped keys, DR drills, Postgres HA/observability.",
@@ -762,14 +762,14 @@ c_p0.font.bold = True
 c_p0.font.color.rgb = COLOR_TEXT
 
 c_p1 = cta_tf.add_paragraph()
-c_p1.text = "806/806 baseline (39 files); 985 passed / 6 env-gated S3 skipped (54 files, PR #9). Pre-production (BLK-02–BLK-12 open). With .TECH funding support, our proposed allocation will fund a commercial security audit, provision dedicated hardware HSM testbeds, and expand developer tooling."
+c_p1.text = "806/806 baseline (39 files); 985 passed / 6 env-gated S3 skipped (54 files, main). Pre-production (BLK-02–BLK-12 open). With .TECH funding support, our proposed allocation will fund a commercial security audit, provision dedicated hardware HSM testbeds, and expand developer tooling."
 c_p1.font.name = FONT_BODY
 c_p1.font.size = Pt(10)
 c_p1.font.color.rgb = COLOR_MUTED
 c_p1.space_after = Pt(4)
 
 c_p2 = cta_tf.add_paragraph()
-c_p2.text = "Founder: Syed Shahed · info@syedsenterprises.org · Production: web3user.tech · Docs: docs.web3user.tech"
+c_p2.text = "Founder: Syed Shahed · info@syedsenterprises.org · Static Preview: web3user.tech & docs.web3user.tech"
 c_p2.font.name = FONT_TITLE
 c_p2.font.size = Pt(10.5)
 c_p2.font.bold = True

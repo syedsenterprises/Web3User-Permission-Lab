@@ -1,7 +1,7 @@
 # Web3User — Market Research, Competitive Analysis & Citation Sources
 
 **Document Version:** 1.4.0 (Audited, Reconciled & Benchmark-Calibrated)  
-**Date:** 24 November 2026 (Updated 28 November 2026)  
+**Date:** 28 November 2026  
 **Application Target:** .TECH Funding Application  
 **Author:** Syed Shahed, Founder & Lead Architect, Syed's Enterprises  
 **Entity:** Syed's Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
@@ -51,11 +51,11 @@ To derive the estimated number of addressable development teams without conflati
    $$\text{Upper Bound} = \frac{25,000\text{ eligible developers}}{5\text{ developers / team}} = 5,000\text{ teams}$$
    - **Adopted Addressable Population:** **~3,500 to 5,000 active protocol, dApp, and fintech engineering teams globally**.
 
-5. **Key Target Subsegments:**
-   - Automated payment processors and Web3 fintechs (~600–800 teams).
-   - Autonomous AI agents and DeFi automated market makers / rebalancers (~1,200–1,500 teams).
-   - Corporate treasuries and institutional asset managers (~800–1,000 teams).
-   - Account Abstraction (ERC-4337 / ERC-7579) wallet SDK builders (~500–700 teams).
+5. **Key Target Subsegments (Unvalidated Author Estimates — No Primary Citation):**
+   - Automated payment processors and Web3 fintechs (~600–800 teams, estimate).
+   - Autonomous AI agents and DeFi automated market makers / rebalancers (~1,200–1,500 teams, estimate).
+   - Corporate treasuries and institutional asset managers (~800–1,000 teams, estimate).
+   - Account Abstraction (ERC-4337 / ERC-7579) wallet SDK builders (~500–700 teams, estimate).
 
 ### 2.2 Commercial Pricing Tiers (Hypothetical Annual Contract Value / ACV)
 - **Tier 1 — Developer / Startup License:** **$1,200/year** ($100/month).  
@@ -119,11 +119,11 @@ Web3User operates at the intersection of transaction policy governance, key sign
 
 | Solution / Vendor | Core Focus | Architecture Model | Key Management & Security Model | Pricing Model | Comparative Positioning & Web3User Role |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Web3User Permission Lab** | **Deterministic transaction policy governance & authorization SDK** | Open-core Node.js SDK + SQLite WAL / PostgreSQL / etcd state machine | Cloud KMS (AWS KMS & GCP Cloud KMS via Ed25519); keys never in RAM during remote signing | Free Community Edition; $1,200/yr Developer; $6,000/yr Growth; $25,000/yr Enterprise (Proposed) | **Developer-first, embeddable SDK.** Developers maintain full control of keys in their own AWS/GCP KMS; in-process policy evaluation with persistent SQLite WAL replay protection; 806/806 historical baseline (Stage 2-B.1.1) and 985 passed / 6 env-gated S3 skipped across 54 files (PR #9 local regression). |
+| **Web3User Permission Lab** | **Deterministic transaction policy governance & authorization SDK** | Open-core Node.js SDK + SQLite WAL / PostgreSQL / etcd state machine | Cloud KMS adapters implemented (AWS KMS & GCP Cloud KMS via Ed25519, CI-verified against mock contracts; live validation open under BLK-03; keys stay in remote KMS when live KMS is configured) | Free Community Edition; $1,200/yr Developer; $6,000/yr Growth; $25,000/yr Enterprise (Proposed) | **Developer-first, embeddable SDK.** Developers configure their own AWS/GCP KMS when deployed live; in-process policy evaluation with persistent SQLite WAL replay protection; 806/806 historical baseline (Stage 2-B.1.1) and 985 passed / 6 env-gated S3 skipped across 54 files (`main` `22f02e5` / `29c2a52`). |
 | **Fireblocks** | Enterprise institutional custody & asset transfer infrastructure | Closed-source enterprise SaaS platform | Multi-Party Computation (MPC-CMP) across hosted infrastructure | **Developer Sandbox:** Free (Published).<br>**Essentials Plan:** $999/month ($11,988/yr), includes up to $1M quarterly transaction volume limit (Published).<br>**Embedded Wallets:** $249/month base (Published).<br>**Enterprise:** Custom quote-based pricing (Published as "Custom" / "Contact Sales"). | Full-stack, hosted MPC custody solution designed for institutional treasury custody and asset movement. In contrast, Web3User is an embeddable decision engine enabling developers to enforce pre-signing policies inside their own Node.js application runtimes using their own Cloud KMS keys. |
 | **Turnkey** | Developer-first embedded wallet infrastructure | Cloud-hosted multi-tenant SaaS API | Hardware Enclaves (AWS Nitro Enclaves) | Usage-based SaaS pricing | Cloud-hosted, enclave-backed wallet infrastructure accessed via hosted SaaS API. In contrast, Web3User provides an embeddable, self-hosted Node.js library where developers control local SQLite / PostgreSQL persistence and connect directly to their own Cloud KMS configurations. |
 | **Safe (formerly Gnosis Safe)** | On-chain smart contract multi-signature wallet | On-chain smart contract protocol (EVM) | Native EVM private keys / Hardware wallets | Free protocol + gas costs per on-chain transaction | On-chain consensus and custody governance where threshold approvals are verified by smart contracts on-chain, incurring on-chain transaction fees and block confirmation times per execution. Web3User provides in-process off-chain policy evaluation and single-use replay protection, which can serve as a complementary policy guard before submitting transactions to Safe. |
-| **Cubist (CubeSigner)** | Non-custodial hardware signing & anti-slashing | Hosted SaaS + Hardware Security Modules | Remote HSMs with zero-knowledge hardware proofs | Enterprise-gated SaaS contracts | Focused heavily on validator key management, staking operations, and remote HSM-backed signing. Web3User is an open-core developer library focused on application-level ERC-20 transaction calldata parsing, address whitelisting, and cumulative hourly/daily budget windows. |
+| **Cubist (CubeSigner)** | Non-custodial hardware signing & anti-slashing | Hosted SaaS + Hardware Security Modules *(per public overview at `cubist.dev`; docs subdomain returned HTTP 401)* | Remote HSMs with hardware-backed key policies *(public overview; full technical comparison unverified via gated docs)* | Enterprise-gated SaaS contracts | Focused heavily on validator key management, staking operations, and remote HSM-backed signing. Web3User is an open-core developer library focused on application-level ERC-20 transaction calldata parsing, address whitelisting, and cumulative hourly/daily budget windows. |
 
 ---
 
@@ -131,20 +131,20 @@ Web3User operates at the intersection of transaction policy governance, key sign
 
 To maintain strict truth in advertising and engineering credibility:
 1. **Cloud KMS vs Hardware HSMs:**
-   - Milestone FN-SEC-01 implemented and verified production-ready AWS KMS and GCP Cloud KMS signer adapters with RFC 8410 DER-to-raw 64-byte Ed25519 signature normalization.
-   - In automated CI testing, these adapters are verified against strict mock service contracts matching cloud API specifications.
-   - When using live Cloud KMS signers, master signing keys remain securely inside the remote KMS and **never enter Node.js application RAM** (the KMS API executes signing and returns only the signature bytes). Local test software signers keep private keys in memory.
+   - Milestone FN-SEC-01 implemented AWS KMS and GCP Cloud KMS signer adapters with RFC 8410 DER-to-raw 64-byte Ed25519 signature normalization.
+   - In automated CI testing, these adapters are verified against strict mock service contracts matching cloud API specifications; live AWS/GCP KMS validation remains open under `BLK-03`.
+   - When configured with a live Cloud KMS service, master signing keys remain securely inside the remote KMS and **never enter Node.js application RAM** (the KMS API executes signing and returns only the signature bytes; live cloud validation remains open under `BLK-03`). Local test software signers keep private keys in memory.
    - Dedicated multi-region live cloud HSM provisioning and throughput testing is an explicit milestone on our funded roadmap (allocated 25% of funding).
 2. **Consensus Reducer, Persistence & Multi-Node Test Harness:**
    - Milestone 13-D Stage 2-B.1 implemented and verified a **pure in-memory consensus state machine reducer** (11 action types, single-slot idempotency, atomic epoch transitions, and strict monotonic log indexing).
    - Milestone 13-D Stage 2-B.2 (PostgreSQL consensus persistence, snapshot manager, compaction coordinator) is merged on `main` (PR #2, `BLK-01` closed).
-   - Milestone 13-D Stage 2-B.3 (PR #9) adds a 3-node real-`etcd` test harness, loopback fault proxy, and AWS S3 adapter using AWS SDK v3 default credential provider chains (harness and adapter work only—not a production multi-node Raft deployment).
+   - Milestone 13-D Stage 2-B.3 (merged on `main` in PR #9, `22f02e5`) adds a 3-node real-`etcd` test harness, loopback fault proxy, and AWS S3 adapter using AWS SDK v3 default credential provider chains (harness and adapter work only—not a production multi-node Raft deployment).
    - Stage 3-A (production multi-node Raft clusters, `BLK-08`) and open production blockers (`BLK-02`–`BLK-12`) remain unimplemented/open.
 3. **Interactive Playground:**
-   - The interactive tool deployed at `https://web3user.tech/#demo` is a client-side browser demonstration running pure evaluation logic in JS/browser, not a hosted cloud authorization backend service.
+   - The interactive tool at `https://web3user.tech/#demo` (and mirrored identically at `https://docs.web3user.tech/#demo` via Cloudflare Worker `super-tree-7537`) is a client-side browser demonstration running pure evaluation logic in JavaScript, not a hosted cloud authorization backend service.
 4. **Regression Test Suite:**
    - **Historical Accepted Baseline (Stage 2-B.1.1, `docs/M13-D-STAGE-2B1-1-CORRECTNESS-CLOSURE.md`):** **806 passing tests across 39 test files (100% pass rate, 0 failures)**.
-   - **Latest PR #9 Local Regression Suite:** **985 passed, 6 skipped, 0 failures across 54 test files** (where the 6 skipped tests are environment-gated live AWS S3 integration tests in `test/witness/aws-s3-adapter.real.test.ts`). Passing tests do not constitute an independent external security audit (`BLK-10`) or proof of production readiness.
+   - **Latest Verified `main` Regression Suite (`22f02e5` / `29c2a52`):** **985 passed, 6 skipped, 0 failures across 54 test files** (where the 6 skipped tests are environment-gated live AWS S3 integration tests in `test/witness/aws-s3-adapter.real.test.ts`). Passing tests do not constitute an independent external security audit (`BLK-10`) or proof of production readiness.
 
 ---
 
@@ -154,9 +154,11 @@ To maintain strict truth in advertising and engineering credibility:
 2. **Chainalysis (2026):** *Crypto Hacking & Stolen Funds Analysis* (2025 dataset: >$3.4B total cryptocurrency theft; 158,000 personal-wallet compromise incidents affecting at least 80,000 unique victims). Available at: `https://www.chainalysis.com/blog/crypto-hacking-stolen-funds-2026/`
 3. **Electric Capital (2024):** *"Electric Capital Developer Report: Measuring Developer Activity in Crypto"*. Available at: `https://www.developerreport.com/` (Accessed November 2026).
 4. **Fireblocks Pricing Documentation (2025/2026):** *"Fireblocks Pricing Plans — Developer Sandbox (Free), Essentials ($999/mo up to $1M quarterly volume limit), and Custom Enterprise Tiers"*. Available at: `https://www.fireblocks.com/pricing/` (Accessed 24 November 2026; Essentials and Embedded Wallets are published rates; Enterprise tier is published as custom quote-based).
-5. **Internet Engineering Task Force (IETF):** *RFC 8410 — "Algorithm Identifiers for Ed25519, Ed448, X25519, and X448 for use in the Cryptographic Message Syntax (CMS)"*. Available at: `https://datatracker.ietf.org/doc/html/rfc8410`
-6. **Ethereum Improvement Proposals:**
+5. **Turnkey Official Pricing & Enclave Wallet Documentation:** Available at: `https://www.turnkey.com/pricing` (Accessed 28 November 2026; HTTP 200 verified).
+6. **Cubist / CubeSigner Official Overview:** Available at: `https://cubist.dev/` (Accessed 28 November 2026; HTTP 200 verified; note `signer-docs.cubist.dev` returned HTTP 401 Unauthorized on direct probe, so the public overview alone does not verify every technical comparison).
+7. **Internet Engineering Task Force (IETF):** *RFC 8410 — "Algorithm Identifiers for Ed25519, Ed448, X25519, and X448 for use in the Cryptographic Message Syntax (CMS)"*. Available at: `https://datatracker.ietf.org/doc/html/rfc8410`
+8. **Ethereum Improvement Proposals:**
    - *ERC-4337: Account Abstraction Using Alt Mempool*. Available at: `https://eips.ethereum.org/EIPS/eip-4337`
    - *ERC-7579: Modular Smart Accounts*. Available at: `https://eips.ethereum.org/EIPS/eip-7579`
    - *ERC-7715: Advanced Session Keys Specification*. Available at: `https://eips.ethereum.org/EIPS/eip-7715`
-7. **National Institute of Standards and Technology (NIST):** *FIPS PUB 186-5 — "Digital Signature Standard (DSS)"* (Ed25519 and Cloud KMS HSM standards). Available at: `https://csrc.nist.gov/pubs/fips/186-5/final`
+9. **National Institute of Standards and Technology (NIST):** *FIPS PUB 186-5 — "Digital Signature Standard (DSS)"* (Ed25519 and Cloud KMS HSM standards). Available at: `https://csrc.nist.gov/pubs/fips/186-5/final`

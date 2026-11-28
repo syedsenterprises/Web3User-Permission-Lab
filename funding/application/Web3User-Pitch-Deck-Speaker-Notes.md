@@ -14,7 +14,7 @@
 - **Presenter Spoken Remarks:**
   > "Hello everyone. My name is Syed Shahed, founder of Syed's Enterprises. Today, I am proud to present Web3User Permission Lab, an off-chain transaction authorization and policy governance SDK for Node.js and TypeScript.
   > 
-  > In today's decentralized economy, moving capital programmatically is essential for fintechs, automated agents, and operational systems. Yet, granting software processes direct access to unconstrained private keys creates severe security exposure. Web3User bridges this gap by establishing deterministic, policy-driven authorization guardrails *before* transactions are signed. Our production preview and interactive playground are live today at web3user.tech."
+  > In today's decentralized economy, moving capital programmatically is essential for fintechs, automated agents, and operational systems. Yet, granting software processes direct access to unconstrained private keys creates severe security exposure. Web3User bridges this gap by establishing deterministic, policy-driven authorization guardrails *before* transactions are signed. Our static preview websites (web3user.tech and identical mirror docs.web3user.tech via Cloudflare Worker super-tree-7537) and client-side JavaScript playground are live today."
 - **Key Visual Elements:** Web3User branding, dark theme, verified snapshot date (28 November 2026), live domain links.
 - **Anticipated Question:** *Is this a smart contract or a backend service?*
   - **Answer:** It is an embeddable TypeScript/Node.js decision SDK and cryptographic authorization protocol that integrates directly into application runtimes, with adapters for Cloud KMS and consensus state tracking.
@@ -47,12 +47,12 @@
   > 
   > The engine evaluates the transaction against strict, declarative rules: Is the target contract approved? Is the recipient whitelisted? Does the amount exceed the per-action limit? Does it violate our hourly or daily spending budget? Is the clock monotonically valid?
   > 
-  > If approved, the persistence layer uses transactional SQLite WAL mode to record single-use state, and a Cloud KMS adapter generates a signed Ed25519 authorization envelope."
+  > If approved, the persistence layer uses transactional SQLite WAL mode to record single-use state, and an implemented Cloud KMS adapter (verified in CI against mock service contracts, with live AWS/GCP KMS validation open under BLK-03) or local test signer generates a signed Ed25519 authorization envelope."
 - **Key Pillars:**
   1. Deterministic Rule Evaluation (Zero ambient authority; unknown parameters fail closed).
   2. Cumulative Window Budgets (UTC hourly and daily spending limits).
   3. Single-Use Replay Protection (Transactional SQLite WAL write isolation).
-  4. Hardware-Isolated Signing (Master private keys remain inside remote Cloud KMS during signing).
+  4. Hardware-Isolated Signing (When configured with a live Cloud KMS service, master private keys remain inside remote Cloud KMS; live validation remains open under BLK-03).
 
 ---
 
@@ -61,7 +61,7 @@
 - **Presenter Spoken Remarks:**
   > "Web3User is architected as an embeddable, developer-first TypeScript SDK with zero external runtime dependencies for core policy evaluation.
   > 
-  > On our live production website at web3user.tech, evaluators can test our client-side Interactive Policy Playground right in their browser. It runs the exact same pure evaluation logic as our core engine, with 9 representative presets demonstrating compliant transfers, limit breaches, expired deadlines, revoked policies, and budget exhaustion.
+  > On our static preview website at web3user.tech (also mirrored identically at docs.web3user.tech), evaluators can test our client-side Interactive Policy Playground right in their browser. It runs pure client-side JavaScript evaluation logic equivalent to our core engine, with 9 representative presets demonstrating compliant transfers, limit breaches, expired deadlines, revoked policies, and budget exhaustion.
   > 
   > In application runtimes, our Node.js SDK pairs this logic with SQLite WAL persistence, multi-process concurrency protection, and Cloud KMS adapters."
 - **Visuals:** High-resolution screenshot of the live interactive playground from `web3user.tech/#demo` showing the ALLOW/DENY decision banner, calldata breakdown, and checklist.
@@ -76,7 +76,7 @@
   > First, the caller proposes a candidate transaction with target, recipient, amount, raw calldata, and policy ID.
   > Second, the deterministic evaluator decodes the calldata ABI, checks expiration timestamps with monotonic clock protection, and evaluates cumulative budget windows.
   > Third, the persistence layer executes an immediate write transaction (`BEGIN IMMEDIATE`) in SQLite WAL mode, checking single-use authorization state and monotonic clock bounds.
-  > Fourth, an Ed25519 signature is generated using a Cloud KMS key in AWS KMS or Google Cloud KMS (or a local software signer during development), normalizing DER signatures to raw RFC 8410 64-byte format.
+  > Fourth, an Ed25519 signature is generated using an implemented AWS KMS or Google Cloud KMS signer adapter (verified in CI against mock service contracts; live AWS/GCP KMS validation remains open under BLK-03) or a local software signer during development, normalizing DER signatures to raw RFC 8410 64-byte format. When configured with a live KMS service, remote master keys remain inside the remote KMS.
   > Fifth, a signed V3 authorization envelope is returned, verifiable off-chain against the configured public key. On-chain smart contract verification modules and multi-node witness persistence are planned roadmap integrations."
 - **Diagram Flow:** Candidate Action → Calldata & Policy Evaluation → SQLite WAL Replay Guard → Cloud KMS Ed25519 Signing → Verifiable Authorization Artifact.
 
@@ -89,24 +89,24 @@
   > 
   > 1. Storage & Persistence: Transactional SQLite in WAL mode with immediate locking (`BEGIN IMMEDIATE`) isolates concurrent worker threads and processes.
   > 2. Monotonic Clock Guard: High-water mark time tracking prevents backward system clock adjustments.
-  > 3. Cloud KMS Adapters: Production-ready AWS KMS and GCP Cloud KMS signer adapters enforce RFC 8410 DER-to-raw normalization. When remote Cloud KMS signers are used, master keys never enter application RAM.
+  > 3. Cloud KMS Adapters: Implemented AWS KMS and GCP Cloud KMS signer adapters enforcing RFC 8410 DER-to-raw normalization (verified in CI via mock contracts; live cloud validation remains open under BLK-03). When configured with a live Cloud KMS service, master keys never enter application RAM.
   > 4. Pure Consensus Reducer: A deterministic in-memory state machine reducer handling 11 action types, atomic epoch boundaries, and strict log index monotonicity (Milestone 13-D Stage 2-B.1).
   > 5. Durable Witness Service: PostgreSQL schemas and single-node etcd integration provide historical event tracking."
 - **Key Technical Highlights:** Node.js >= 22.13.0, TypeScript 5.7, RFC 8410 DER normalization, SQLite WAL, etcd, PostgreSQL.
 
 ---
 
-## Slide 7: Security & Validation — 806 Historical Baseline · 985 Passed / 6 Skipped (PR #9)
+## Slide 7: Security & Validation — 806 Historical Baseline · 985 Passed / 6 Skipped (main)
 - **Slide Headline:** Empirical Regression Evidence & Engineering Audits
 - **Presenter Spoken Remarks:**
-  > "In security infrastructure, claims require rigorous empirical proof. Building on our historical accepted milestone baseline of 806 passing tests across 39 test files (Stage 2-B.1.1), our latest PR #9 local regression suite achieved 985 passing tests across 54 test files with zero failures and 6 skipped environment-gated live AWS S3 integration tests (which require live AWS credentials/buckets). Passing tests do not constitute an independent security audit or proof of production readiness.
+  > "In security infrastructure, claims require rigorous empirical proof. Building on our historical accepted milestone baseline of 806 passing tests across 39 test files (Stage 2-B.1.1), our latest verified main regression suite achieved 985 passing tests across 54 test files with zero failures and 6 skipped environment-gated live AWS S3 integration tests (which require live AWS credentials/buckets). Passing tests do not constitute an independent security audit or proof of production readiness.
   > 
   > Key validation achievements:
   > - Multi-process OS concurrency tests using deterministic IPC rendezvous barriers demonstrate that under concurrent competition for the same authorization, exactly one process receives ALLOW while concurrent attempts receive deterministic DENYs.
   > - Process-crash recovery tests verify automatic SQLite WAL rollback upon uncommitted worker termination.
-  > - Milestone FN-SEC-01 Steps 1 through 4 were independently audited and accepted, verifying AWS and GCP Cloud KMS signer adapters against mock service contracts matching cloud API specifications.
-  > - Milestone 13-D Stage 2-B.1 pure consensus reducer and Stage 2-B.2 persistence/compaction are merged on main, and Stage 2-B.3 adds the 3-node real-etcd test harness and AWS S3 adapter (harness/adapter only, not a production Raft deployment)."
-- **Proof Metrics:** Historical: 806/806 (39 files) &middot; Latest PR #9: 985 passed, 6 env-gated live S3 skipped, 0 failures (54 files) &middot; FN-SEC-01 accepted.
+  > - Milestone FN-SEC-01 Steps 1 through 4 passed internal milestone correctness review, verifying AWS and GCP Cloud KMS signer adapters against mock service contracts matching cloud API specifications (an independent external commercial security audit under BLK-10 remains open).
+  > - Milestone 13-D Stage 2-B.1 pure consensus reducer, Stage 2-B.2 persistence/compaction, and Stage 2-B.3 3-node real-etcd test harness & AWS S3 adapter are merged on main (harness/adapter only, not a production Raft deployment)."
+- **Proof Metrics:** Historical: 806/806 (39 files) &middot; Latest main (22f02e5 / 29c2a52): 985 passed, 6 env-gated live S3 skipped, 0 failures (54 files) &middot; FN-SEC-01 accepted.
 
 ---
 
@@ -165,8 +165,7 @@
   > "I am Syed Shahed, solo founder of Syed's Enterprises. I have architected and implemented Web3User from its initial ERC-20 policy evaluator through persistent SQLite governance, Cloud KMS adapters, and consensus state reducers.
   > 
   > Our roadmap is strictly milestone-driven:
-  > - Completed & Merged on `main`: Milestones 0 through 13-C.1, FN-SEC-01 (AWS/GCP KMS adapters verified in CI via mock contracts), 13-D Stage 2-B.1 (Consensus Reducer), and 13-D Stage 2-B.2 (Consensus Persistence & Compaction, PR #2, BLK-01 closed).
-  > - PR #9 (Stage 2-B.3): 3-node real-etcd test harness, loopback fault proxy, and AWS S3 adapter (not a production Raft cluster).
+  > - Completed & Merged on `main`: Milestones 0 through 13-C.1, FN-SEC-01 (AWS/GCP KMS adapters verified in CI via mock contracts), 13-D Stage 2-B.1 (Consensus Reducer), Stage 2-B.2 (Consensus Persistence & Compaction, PR #2, BLK-01 closed), and Stage 2-B.3 (3-node real-etcd test harness, loopback fault proxy, and AWS S3 adapter, PR #9, `22f02e5` — not a production Raft cluster).
   > - Q1 2027: Production hardening across open blockers BLK-02–BLK-07, BLK-09, and BLK-12 (revocation sync, live KMS/S3 validation, air-gapped key ceremony, DR drills, Postgres HA/observability).
   > - Q2 2027: Stage 3-A Production Multi-Node Raft Cluster Deployment (BLK-08).
   > - Q3 2027: Independent Commercial Security Audit and v1.0.0 Stable Release.
@@ -185,4 +184,4 @@
   > - 20% for Developer Documentation, Quickstarts, and plug-and-play adapters for viem, ethers.js, and wagmi.
   > - 15% for Open-Source Developer Grants and hackathon bounties.
   > 
-  > Web3User has proven its engineering rigor with 806/806 historical baseline tests and 985 passed (6 env-gated live S3 skipped) across 54 files in PR #9, while remaining transparent about open production gates (BLK-02–BLK-12). With your support, we can bring enterprise authorization governance to every Web3 application. Thank you. Visit web3user.tech or contact me at info@syedsenterprises.org."
+  > Web3User has proven its engineering rigor with 806/806 historical baseline tests and 985 passed (6 env-gated live S3 skipped) across 54 files on main, while remaining transparent about open production gates (BLK-02–BLK-12). With your support, we can bring enterprise authorization governance to every Web3 application. Thank you. Visit web3user.tech or contact me at info@syedsenterprises.org."

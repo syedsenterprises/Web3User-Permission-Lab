@@ -3,7 +3,7 @@
 **Project:** Web3User Permission Lab ([web3user.tech](https://web3user.tech))  
 **Founder:** Syed Shahed  
 **Organization / Entity:** Syed's Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
-**Date:** 24 November 2026 (Updated 28 November 2026)
+**Date:** 28 November 2026
 
 ---
 
@@ -19,42 +19,42 @@ In the Web3 ecosystem, software applications must move capital programmatically.
 
 According to TRM Labs, out of approximately $2.87 Billion stolen across blockchain hacks and exploits in 2025, over 76%—amounting to $2.2 Billion—resulted specifically from infrastructure attacks: private key theft, seed phrase compromises, API key leaks, and access control breaches, far exceeding smart contract coding bugs within hacks.
 
-Furthermore, Chainalysis reports that total cryptocurrency theft surpassed $3.4 Billion in 2025 across all vectors, with personal wallet drainers and compromise campaigns generating over 158,000 individual incident reports affecting at least 80,000 unique victims.
+Furthermore, Chainalysis reports that total cryptocurrency theft surpassed $3.4 Billion in 2025 across all vectors, and separately documented 158,000 personal-wallet compromise incidents affecting at least 80,000 unique victims (distinct from total theft across all vectors).
 
-The root cause is structural: an Ethereum or Solana private key conveys all-or-nothing power. If an automated bot or operational worker holds the key, any compromise can drain the entire balance. Meanwhile, requiring on-chain multisigs like Safe for routine automated actions incurs gas costs and block confirmation latency that are impractical for automated bots or high-frequency payouts. Web3 has lacked a programmable off-chain authorization layer."*
+The root cause is structural: an EVM private key conveys all-or-nothing power. If an automated bot or operational worker holds the key, any compromise can drain the entire balance. Meanwhile, requiring on-chain multisigs like Safe for routine automated actions incurs gas costs and block confirmation latency that are impractical for automated bots or high-frequency payouts. Web3 has lacked a programmable off-chain authorization layer."*
 
 ### Slide 3: The Solution — Deterministic Off-Chain Authorization (1:50 – 2:50)
 *"Web3User solves this by placing a deterministic policy evaluation engine directly between candidate transactions and signing keys. Think of it as an embeddable cryptographic firewall for blockchain actions.
 
-Instead of giving automated systems raw keys, they propose transactions to Web3User. The engine decodes the calldata ABI, checks expiration timestamps with monotonic clock protection, enforces per-action spending limits, verifies recipient whitelists, and calculates cumulative spend over fixed UTC hourly and daily windows. If all policy rules pass, the persistence layer uses transactional SQLite WAL mode to enforce single-use replay protection, and a Cloud KMS adapter generates a signed Ed25519 authorization envelope."*
+Instead of giving automated systems raw keys, they propose transactions to Web3User. The engine decodes the calldata ABI, checks expiration timestamps with monotonic clock protection, enforces per-action spending limits, verifies recipient whitelists, and calculates cumulative spend over fixed UTC hourly and daily windows. If all policy rules pass, the persistence layer uses transactional SQLite WAL mode to enforce single-use replay protection, and an implemented Cloud KMS adapter (verified in CI against mock service contracts, with live AWS/GCP KMS validation open under BLK-03) or local test signer generates a signed Ed25519 authorization envelope."*
 
 ### Slide 4: The Product — SDK, Evaluator & Interactive Playground (2:50 – 3:50)
 *"Web3User is designed as a developer-first TypeScript SDK with zero runtime dependencies for core policy evaluation. Developers embed it into their Node.js applications with a few lines of code.
 
-To demonstrate the engine's power, our live website at web3user.tech features a fully functional client-side Interactive Policy Playground. Running 100% in-browser in WebAssembly and JavaScript, evaluators can test 9 representative presets—from compliant transfers and limit breaches to calldata tampering and cumulative budget exhaustion—with real-time ALLOW and DENY decisions, rule checklists, and ABI inspection."*
+To demonstrate the engine's power, our static preview website at web3user.tech (mirrored identically at docs.web3user.tech) features a client-side Interactive Policy Playground. Running 100% in-browser in pure JavaScript (equivalent to `src/policy.ts`), evaluators can test 9 representative presets—from compliant transfers and limit breaches to calldata tampering and cumulative budget exhaustion—with real-time ALLOW and DENY decisions, rule checklists, and ABI inspection."*
 
 ### Slide 5: How It Works — The Five-Stage Authorization Pipeline (3:50 – 4:50)
 *"The authorization pipeline follows five stages:
 First, a candidate transaction is proposed with its target contract, recipient, amount, raw calldata, and policy ID.
 Second, the policy evaluator normalizes the parameters, verifies ABI integrity, and checks cumulative budget windows.
 Third, the persistence layer executes an immediate write transaction (`BEGIN IMMEDIATE`) in SQLite WAL mode, checking single-use authorization state and monotonic clock bounds.
-Fourth, an Ed25519 signature is generated using a Cloud KMS key in AWS KMS or GCP Cloud KMS (or a local test software signer), normalizing DER signatures to raw RFC 8410 64-byte format.
+Fourth, an Ed25519 signature is generated using an implemented AWS KMS or GCP Cloud KMS adapter (verified in CI against mock service contracts; live validation remains open under BLK-03) or a local test software signer, normalizing DER signatures to raw RFC 8410 64-byte format. When configured with a live KMS service, master keys remain inside the remote KMS.
 Fifth, a signed V3 authorization envelope is returned, verifiable off-chain against the configured public key. On-chain smart contract validation and multi-node witness persistence are planned roadmap integrations."*
 
 ### Slide 6: Technology Architecture — Multi-Tiered Defense (4:50 – 5:50)
 *"Under the hood, Web3User is engineered for high-concurrency workloads:
 - Storage & Replay: Transactional SQLite in WAL mode with immediate locking isolates concurrent worker processes.
 - Monotonic Protection: Subtraction-first safe integer TTL math and ClockGuard high-water mark anchoring prevent clock manipulation exploits.
-- Cloud KMS Adapters: Production-ready adapters for AWS KMS and GCP Cloud KMS keep master private keys inside remote cloud KMS during signing.
+- Cloud KMS Adapters: Implemented adapters for AWS KMS and GCP Cloud KMS keep master private keys inside remote cloud KMS when configured with a live KMS service (verified in CI via mock contracts; live cloud validation remains open under BLK-03).
 - Pure Consensus Reducer: A verified in-memory state machine reducer handles 11 action types, single-slot idempotency, atomic epoch transitions, and monotonic indexing (Milestone 13-D Stage 2-B.1).
 - Durable Witness: PostgreSQL schemas and single-node etcd integration provide historical event tracking."*
 
-### Slide 7: Security & Validation — 806 Historical · 985 Passed / 6 Skipped (PR #9) (5:50 – 6:50)
-*"Security requires rigorous, empirical proof. Building on our historical accepted milestone baseline of 806 passing tests across 39 test files (Stage 2-B.1.1), our latest PR #9 local regression suite achieved 985 passing tests across 54 test files with zero failures and 6 skipped environment-gated live AWS S3 integration tests. Passing tests do not constitute an independent security audit or proof of production readiness.
+### Slide 7: Security & Validation — 806 Historical · 985 Passed / 6 Skipped (main) (5:50 – 6:50)
+*"Security requires rigorous, empirical proof. Building on our historical accepted milestone baseline of 806 passing tests across 39 test files (Stage 2-B.1.1), our latest verified main regression suite achieved 985 passing tests across 54 test files with zero failures and 6 skipped environment-gated live AWS S3 integration tests. Passing tests do not constitute an independent security audit or proof of production readiness.
 This includes:
 - Multi-process OS concurrency tests using deterministic IPC rendezvous barriers, demonstrating that concurrent attempts to consume the same authorization result in exactly one ALLOW and deterministic DENYs.
 - Process-crash recovery tests confirming automatic SQLite WAL rollback upon uncommitted worker termination.
-- Milestone FN-SEC-01 Steps 1–4 independently audited and accepted, validating AWS and GCP Cloud KMS signer adapters against mock service contracts matching cloud API specifications.
+- Milestone FN-SEC-01 Steps 1–4 passed internal milestone correctness review, validating AWS and GCP Cloud KMS signer adapters against mock service contracts matching cloud API specifications (independent external commercial security audit BLK-10 remains open).
 - Milestone 13-D Stage 2-B.1 pure consensus reducer and Stage 2-B.2 persistence/compaction merged on main, with Stage 2-B.3 adding the 3-node real-etcd test harness and AWS S3 adapter."*
 
 ### Slide 8: Market Opportunity & Target Customer Segments (6:50 – 7:45)
@@ -87,8 +87,7 @@ Web3User is uniquely an open-core, developer-first SDK that embeds directly into
 ### Slide 11: Founder & Milestone-Based Roadmap (9:25 – 10:15)
 *"I am Syed Shahed, solo founder of Syed's Enterprises. I have architected and implemented Web3User from its initial policy evaluator to hardware Cloud KMS signing adapters and consensus state reducers.
 Our upcoming roadmap is strictly milestone-driven:
-- Completed & Merged on main: Milestones 0 through 13-C.1, FN-SEC-01 (AWS/GCP KMS adapters verified in CI via mock contracts), 13-D Stage 2-B.1 (In-Memory Consensus Reducer), and 13-D Stage 2-B.2 (Consensus Persistence & Compaction, PR #2, BLK-01 closed).
-- PR #9 (Stage 2-B.3): 3-node real-etcd test harness, loopback fault proxy, and AWS S3 adapter (not a production Raft cluster).
+- Completed & Merged on main: Milestones 0 through 13-C.1, FN-SEC-01 (AWS/GCP KMS adapters verified in CI via mock contracts), 13-D Stage 2-B.1 (In-Memory Consensus Reducer), Stage 2-B.2 (Consensus Persistence & Compaction, PR #2, BLK-01 closed), and Stage 2-B.3 (3-node real-etcd test harness, loopback fault proxy, and AWS S3 adapter, PR #9, 22f02e5 — not a production Raft cluster).
 - Q1 2027: Production hardening across open blockers BLK-02–BLK-07, BLK-09, and BLK-12.
 - Q2 2027: Stage 3-A Production Multi-Node Raft Consensus Cluster (BLK-08).
 - Q3 2027: Independent Commercial Security Audit and v1.0.0 Stable Production Release.
@@ -119,7 +118,7 @@ Thank you for your time and consideration. Explore our live interactive playgrou
 **Founder Voiceover:**
 > *"Hi, I'm Syed Shahed, founder of Syed's Enterprises. In Web3 today, security is failing predominantly at the infrastructure and control-plane layer.
 > 
-> According to TRM Labs, out of $2.87 Billion stolen across hacks and exploits in 2025, over 76%—or $2.2 Billion—resulted from infrastructure attacks: private key theft, seed phrase compromises, API key leaks, and access control breaches, far exceeding smart contract coding bugs within hacks. Furthermore, Chainalysis reported that total crypto theft surpassed $3.4 Billion in 2025 across all vectors, with over 158,000 individual wallet compromises.
+> According to TRM Labs, out of $2.87 Billion stolen across hacks and exploits in 2025, over 76%—or $2.2 Billion—resulted from infrastructure attacks: private key theft, seed phrase compromises, API key leaks, and access control breaches, far exceeding smart contract coding bugs within hacks. Furthermore, Chainalysis reported that total crypto theft surpassed $3.4 Billion in 2025 across all vectors, alongside 158,000 personal-wallet compromise incidents affecting at least 80,000 unique victims (distinct from total theft across all vectors).
 > 
 > The problem is that private keys convey absolute, all-or-nothing power. If an automated bot, API credential, or operational worker is compromised, an attacker can transfer all funds immediately. Web3User Permission Lab solves this with an off-chain transaction authorization engine that enforces strict, deterministic policy guardrails before any key signs."*
 
@@ -128,9 +127,9 @@ Thank you for your time and consideration. Explore our live interactive playgrou
 ### [0:35 – 1:35] Live Interactive Playground Demonstration
 **Visual:** Screen recording smoothly scrolling down to `#demo` (Interactive Policy Evaluator Playground).  
 **Founder Voiceover:**
-> *"Let's see this in action on our live production website at web3user.tech.
+> *"Let's see this in action on our static preview website at web3user.tech (mirrored identically at docs.web3user.tech).
 > 
-> Here in our interactive playground, the evaluation engine runs pure TypeScript logic directly in the browser.
+> Here in our interactive playground, the evaluation engine runs pure client-side JavaScript equivalent to our TypeScript policy evaluator (`src/policy.ts`) directly in the browser.
 > 
 > Let's look at Scenario 1: A compliant ERC-20 transfer. The target token address matches our whitelist, the recipient is authorized, the transfer amount of 250 USDC is below our 500 USDC per-action cap, and the timestamp is valid. When we evaluate, Web3User returns an immediate ALLOW decision, with full calldata ABI decoding and verified rule checks.
 > 
@@ -143,13 +142,13 @@ Thank you for your time and consideration. Explore our live interactive playgrou
 ### [1:35 – 2:15] Architecture & Empirical Test Validation
 **Visual:** Quick cut to architecture diagram and terminal running the test suite.  
 **Founder Voiceover:**
-> *"Under the hood, Web3User is built for high-concurrency production:
+> *"Under the hood, Web3User is built for high-concurrency off-chain evaluation:
 > - It uses SQLite WAL mode with immediate locking to ensure single-use replay protection.
 > - Monotonic clock guards prevent backward system clock adjustments.
-> - Cloud KMS adapters for AWS and Google Cloud keep private keys inside remote cloud KMS during signing.
-> - An independently audited in-memory consensus reducer tracks state transitions monotonically.
+> - Cloud KMS adapters: Implemented AWS KMS and GCP Cloud KMS signer adapters, verified in CI against mock service contracts. Live AWS/GCP KMS validation remains open under BLK-03. When configured with a live KMS service, master private keys remain inside the remote KMS; local test signers retain private keys in application memory.
+> - An internally reviewed in-memory consensus reducer tracks state transitions monotonically (external security audit BLK-10 remains open).
 > 
-> We back this up with empirical engineering rigor: 806/806 historical baseline tests and 985 passed (6 env-gated live S3 skipped) across 54 files in PR #9, including multi-process race testing and process-crash recovery."*
+> We back this up with empirical engineering rigor: 806/806 historical baseline tests and 985 passed (6 env-gated live S3 skipped) across 54 files on main, including multi-process race testing and process-crash recovery."*
 
 ---
 
