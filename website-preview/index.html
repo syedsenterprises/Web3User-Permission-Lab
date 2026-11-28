@@ -85,12 +85,40 @@ section{padding:60px 0}h2{font-size:clamp(2rem,3.6vw,3.25rem);letter-spacing:-.0
 footer{margin-top:60px;padding:25px 0 35px;border-top:1px solid var(--line);color:var(--muted);font-size:.9rem}
 footer a{white-space:nowrap}
 @media(max-width:650px){.hero{padding-top:42px}.milestone{grid-template-columns:1fr;gap:8px}.milestone .status{justify-self:start}.nav{align-items:flex-start;flex-direction:column}}
+  .back-to-top {
+    position: fixed;
+    right: max(18px, env(safe-area-inset-right));
+    bottom: max(18px, calc(18px + env(safe-area-inset-bottom)));
+    z-index: 40;
+    padding: 9px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--line, #263244);
+    background: rgba(15, 23, 42, 0.92);
+    color: var(--text, #e2e8f0);
+    font: 600 0.85rem/1 inherit;
+    cursor: pointer;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(8px);
+    transition: transform 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  }
+  .back-to-top:hover {
+    border-color: var(--cyan, #38bdf8);
+    transform: translateY(-1px);
+  }
+  .back-to-top:focus-visible {
+    outline: 2px solid var(--cyan, #38bdf8);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .back-to-top { transition: none; }
+    .back-to-top:hover { transform: none; }
+  }
 </style>
 </head>
 <body>
 <header class="wrap nav">
   <div class="brand">&#9672; Web3User Permission Lab</div>
-  <span class="pill">Engineering status &middot; 24 Nov 2026</span>
+  <span class="pill">Engineering status &middot; 29 Nov 2026</span>
 </header>
 <main class="wrap">
 <section class="hero">
@@ -456,6 +484,22 @@ footer a{white-space:nowrap}
 <script type="module">
   import { initDemo } from "./js/demo-ui.js?v=20261124";
   initDemo(document.getElementById("demo"));
+</script>
+<button id="back-to-top" class="back-to-top" type="button" aria-label="Back to Top" hidden>&#8593; Back to Top</button>
+<script>
+  (function () {
+    var btn = document.getElementById("back-to-top");
+    if (!btn) return;
+    var toggle = function () {
+      btn.hidden = window.scrollY <= 400;
+    };
+    window.addEventListener("scroll", toggle, { passive: true });
+    btn.addEventListener("click", function () {
+      var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+    });
+    toggle();
+  })();
 </script>
 </body>
 </html>
