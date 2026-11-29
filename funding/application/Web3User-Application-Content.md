@@ -71,6 +71,7 @@ Web3User follows an **Open-Core & Enterprise SDK** commercialization model:
 - Interactive Playground at `web3user.tech/#demo` providing instant client-side testing of policy evaluation and ABI calldata parsing.
 
 ### 3. Proposed Commercial Roadmap (Tiered Annual Subscription):
+*Pricing tiers are planned and unvalidated — zero paying customers to date. Tier 2 and Tier 3 features (multi-node Raft consensus, high-availability SLAs, custom policy DSL, dedicated HSM provisioning) are roadmap items, not shipped features.*
 - **Free — Developer / Sandbox ($0/year):** Local single-node SDK and browser playground for evaluation and the first free users; community support, no SLA.
 - **Tier 1 — Developer License ($1,200/year):** Production adapters for AWS KMS and GCP Cloud KMS with standard support.
 - **Tier 2 — Growth / Fintech License ($6,000/year):** Multi-node etcd / Raft consensus persistence adapters, tamper-evident witness receipts, high-availability SLAs, and priority security patches.
