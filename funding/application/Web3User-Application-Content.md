@@ -35,7 +35,7 @@ Furthermore, while on-chain multi-signature smart contracts (such as Safe) provi
 
 ## Question 3: What is the current technical implementation status?
 
-Web3User is a functioning, pre-production (`v0.1.0-rc.1`, `private: true`) TypeScript software library backed by a **historical accepted milestone baseline of 806 passing tests across 39 test files (Stage 2-B.1.1)** and a **latest verified `main` regression result (22f02e5 / 29c2a52) of 985 passed, 6 skipped, 0 failures across 54 test files** (where the 6 skipped tests are environment-gated live AWS S3 integration tests in `test/witness/aws-s3-adapter.real.test.ts` that require live AWS credentials/buckets). Passing tests demonstrate deterministic local/mocked behavior across Linux and Windows environments; they do **not** constitute an independent security audit or proof of production readiness.
+Web3User is a functioning, pre-production (`v0.1.0-rc.1`, `private: true`) TypeScript software library backed by a **historical accepted milestone baseline of 806 passing tests across 39 test files (Stage 2-B.1.1)** and a **latest verified `main` regression result (a9ab19d) of 996 passed, 6 skipped, 0 failures across 55 test files** (where the 6 skipped tests are environment-gated live AWS S3 integration tests in `test/witness/aws-s3-adapter.real.test.ts` that require live AWS credentials/buckets). Passing tests demonstrate deterministic local/mocked behavior across Linux and Windows environments; they do **not** constitute an independent security audit or proof of production readiness.
 
 Key completed and verified milestones include:
 1. **Core Policy Engine (Milestones 0–8):** Deterministic ERC-20 transfer calldata parsing (`0xa9059cbb`), parameter normalization, address whitelisting, and per-action limit enforcement.
@@ -46,7 +46,7 @@ Key completed and verified milestones include:
 6. **Consensus Pure State Machine Reducer & Persistence (Milestone 13-D Stages 2-B.1, 2-B.2 & 2-B.3):** Stage 2-B.1 pure consensus reducer (11 action types, single-slot idempotency, atomic epoch transitions) and Stage 2-B.2 PostgreSQL consensus persistence, snapshot manager, and compaction coordinator are merged on `main` (PR #2, `BLK-01` closed). Stage 2-B.3 (merged on `main` in PR #9, `22f02e5`) adds a 3-node real-`etcd` test harness, TCP loopback fault proxy, and AWS S3 snapshot adapter using the AWS SDK v3 default credential provider chain (test harness and adapter work only—not a production multi-node Raft deployment).
 7. **Client-Side Interactive Web Playground:** Client-side browser policy demonstration at `https://web3user.tech/#demo` (and mirrored identically at `https://docs.web3user.tech/#demo`) featuring 9 representative scenario presets, live calldata ABI decoding, rule checklist verification, and copyable TypeScript code (runs client-side in pure JavaScript; no hosted authorization backend).
 
-*Boundary Note & Open Production Blockers (`BLK-02`–`BLK-12`):* On-chain smart contract verification modules (ERC-4337 / ERC-7579), production multi-node Raft clusters (Stage 3-A, `BLK-08`), revocation freshness background sync (`BLK-02`), live cloud KMS/S3 validation (`BLK-03`, `BLK-07`), air-gapped key ceremony & DR drills (`BLK-04`, `BLK-05`), Postgres HA/observability (`BLK-06`, `BLK-09`), and an independent commercial security audit (`BLK-10`) remain open production gates, not operational production services.
+*Boundary Note & Open Production Blockers (`BLK-03`–`BLK-12`):* On-chain smart contract verification modules (ERC-4337 / ERC-7579), production multi-node Raft clusters (Stage 3-A, `BLK-08`), live cloud KMS/S3 validation (`BLK-03`, `BLK-07`), air-gapped key ceremony & DR drills (`BLK-04`, `BLK-05`), Postgres HA/observability (`BLK-06`, `BLK-09`), and an independent commercial security audit (`BLK-10`) remain open production gates, not operational production services. (Revocation freshness background sync, `BLK-02`, is closed on `main`.)
 
 ---
 
@@ -71,6 +71,7 @@ Web3User follows an **Open-Core & Enterprise SDK** commercialization model:
 - Interactive Playground at `web3user.tech/#demo` providing instant client-side testing of policy evaluation and ABI calldata parsing.
 
 ### 3. Proposed Commercial Roadmap (Tiered Annual Subscription):
+- **Free — Developer / Sandbox ($0/year):** Local single-node SDK and browser playground for evaluation and the first free users; community support, no SLA.
 - **Tier 1 — Developer License ($1,200/year):** Production adapters for AWS KMS and GCP Cloud KMS with standard support.
 - **Tier 2 — Growth / Fintech License ($6,000/year):** Multi-node etcd / Raft consensus persistence adapters, tamper-evident witness receipts, high-availability SLAs, and priority security patches.
 - **Tier 3 — Enterprise & Regulated Financial License ($25,000/year):** Custom policy DSL development, dedicated hardware HSM provisioning support, and on-premise compliance audit trails.
@@ -111,7 +112,7 @@ The requested funding will be directly deployed across four critical technical a
 
 ## Question 7: What are the key future milestones on your roadmap?
 
-1. **Q1 2027 — Production Hardening & Open Blockers (`BLK-02`–`BLK-07`, `BLK-09`, `BLK-12`):** Complete revocation freshness background sync, live AWS/GCP KMS & S3 cloud validation, air-gapped backup key ceremony, cross-store DR drills, PostgreSQL HA/SSL/PITR, and observability baseline (building on Stage 2-B.2 and Stage 2-B.3 test harness merged on `main`).
+1. **Q1 2027 — Production Hardening & Open Blockers (`BLK-03`–`BLK-07`, `BLK-09`, `BLK-12`):** Complete live AWS/GCP KMS & S3 cloud validation, air-gapped backup key ceremony, cross-store DR drills, PostgreSQL HA/SSL/PITR, and observability baseline (building on Stage 2-B.2 and Stage 2-B.3 test harness merged on `main`). Revocation freshness background sync (`BLK-02`) is already closed on `main`.
 2. **Q2 2027 — Stage 3-A Production Multi-Node Raft Consensus Cluster (`BLK-08`):** Production deployment and stress-testing of distributed multi-node Raft clusters with automated leader election and partition tolerance.
 3. **Q3 2027 — Independent Commercial Audit & v1.0.0 Stable Release:** Complete third-party security audit and release the stable production SDK.
 4. **Q4 2027 — Multi-Chain & Account Abstraction Native Modules:** Launch official ERC-4337 paymaster and ERC-7579 session key validation plugins for Ethereum, Arbitrum, Base, and Polygon.
