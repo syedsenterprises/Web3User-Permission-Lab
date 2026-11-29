@@ -44,6 +44,29 @@ export class RevocationRegistry {
     this.lastSyncTimestamp = timestampMs;
   }
 
+  getLastSyncTimestamp(): number {
+    return this.lastSyncTimestamp;
+  }
+
+  /**
+   * Atomically replace the revoked-serial set with a freshly fetched full set
+   * and mark the registry synced at this instant. Called ONLY by the
+   * revocation sync worker after a successful fetch from a real source.
+   * Never call this with an empty or guessed set: a failed fetch must leave
+   * the registry untouched so verification keeps failing closed.
+   */
+  syncRevokedSerials(serials: Iterable<string>): void {
+    const next = new Set<string>();
+    for (const serial of serials) {
+      const clean = serial.toLowerCase().replace(/^0x/, "");
+      if (clean.length > 0) {
+        next.add(clean);
+      }
+    }
+    this.revokedSerials = next;
+    this.lastSyncTimestamp = Date.now();
+  }
+
   revokeSerial(serialHex: string): void {
     this.revokedSerials.add(serialHex.toLowerCase().replace(/^0x/, ""));
     this.lastSyncTimestamp = Date.now();

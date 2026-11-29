@@ -13,6 +13,11 @@ import * as protoLoader from "@grpc/proto-loader";
 import { DependencyPinValidator } from "./dependency-validator.js";
 import { GrpcWitnessServiceImpl } from "./grpc-service.js";
 import { PeerAuthorizer, type AuthenticatedPeer } from "./auth.js";
+import {
+  FileRevocationSource,
+  RevocationSyncWorker,
+  type RevocationSyncSource,
+} from "./revocation-sync.js";
 import { X509Certificate } from "node:crypto";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -26,6 +31,17 @@ export interface GrpcServerOptions {
   port?: number;
   host?: string;
   skipDependencyCheck?: boolean;
+  /**
+   * Revocation sync source for the mTLS RevocationRegistry (BLK-02 fix).
+   * Provide either `revocationSource` or `revocationListPath`. When neither
+   * is given, no sync worker runs and peer verification keeps failing closed
+   * ~30 seconds after startup, as before — the server logs a warning.
+   */
+  revocationSource?: RevocationSyncSource;
+  /** Path to a JSON revocation list file ({ "revokedSerials": [...] }). */
+  revocationListPath?: string;
+  /** Milliseconds between revocation sync ticks. Must be < 30,000. Default 10,000. */
+  revocationSyncIntervalMs?: number;
 }
 
 export interface StartedGrpcWitnessServer {
@@ -51,6 +67,38 @@ export async function startGrpcWitnessServer(
   }
 
   let server: grpc.Server | null = null;
+  let revocationWorker: RevocationSyncWorker | null = null;
+
+  // BLK-02 fix: start the revocation sync worker so the 30-second freshness
+  // bound is actually maintained in production. Without a configured source
+  // the registry goes stale after 30s and verification fails closed.
+  function startRevocationSync(): void {
+    const source =
+      options.revocationSource ??
+      (options.revocationListPath
+        ? new FileRevocationSource(options.revocationListPath)
+        : null);
+    if (!source) {
+      console.warn(
+        "[web3user] No revocation sync source configured: mTLS peer verification will fail closed ~30s after startup. Set revocationSource or revocationListPath.",
+      );
+      return;
+    }
+    revocationWorker = new RevocationSyncWorker(source, {
+      intervalMs: options.revocationSyncIntervalMs,
+      onError: (err) => {
+        console.error(`[web3user] Revocation sync failed (failing closed): ${err.message}`);
+      },
+    });
+    revocationWorker.start();
+  }
+
+  function stopRevocationSync(): void {
+    if (revocationWorker) {
+      revocationWorker.stop();
+      revocationWorker = null;
+    }
+  }
 
   try {
     // Step 1: Execute Startup Outbox Reconciliation Sweep
@@ -176,6 +224,7 @@ export async function startGrpcWitnessServer(
           }
 
           shutdownPromise = (async () => {
+            stopRevocationSync();
             try {
               await new Promise<void>((res) => {
                 server!.tryShutdown(() => res());
@@ -190,6 +239,8 @@ export async function startGrpcWitnessServer(
           return shutdownPromise;
         };
 
+        startRevocationSync();
+
         const started: StartedGrpcWitnessServer = {
           server: server!,
           port: boundPort,
@@ -201,6 +252,7 @@ export async function startGrpcWitnessServer(
       });
     });
   } catch (startupErr) {
+    stopRevocationSync();
     if (server) {
       try {
         server.forceShutdown();
