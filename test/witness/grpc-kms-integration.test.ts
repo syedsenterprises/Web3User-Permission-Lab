@@ -17,7 +17,7 @@ import { GrpcWitnessServiceImpl } from "../../src/witness/grpc-service.js";
 import { startGrpcWitnessServer, type StartedGrpcWitnessServer } from "../../src/witness/grpc-server.js";
 import { RemoteDurableWitnessClient } from "../../src/witness/remote-witness-client.js";
 import { PostgresWitnessStore } from "../../src/witness/postgres-store.js";
-import { PeerAuthorizer } from "../../src/witness/auth.js";
+import { PeerAuthorizer, RevocationRegistry } from "../../src/witness/auth.js";
 import {
   LocalEd25519WitnessSigner,
 } from "../../src/witness/signing.js";
@@ -569,7 +569,9 @@ describe("Milestone 13-D Phase D2: gRPC KMS Service Integration Suite (FN-SEC-01
           ],
         });
 
-        const peer = PeerAuthorizer.extractPeer(new X509Certificate(certs.engineClientCert), certs.caCert);
+        const testRegistry = new RevocationRegistry();
+        testRegistry.initializeForTest();
+        const peer = PeerAuthorizer.extractPeer(new X509Certificate(certs.engineClientCert), certs.caCert, testRegistry);
         let serviceError: any;
         try {
           await failingService.commitTicket(

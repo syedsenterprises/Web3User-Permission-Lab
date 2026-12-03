@@ -185,7 +185,7 @@ describe("Milestone 13-D Phase D2: Unit Verification Suite", () => {
     let certs: ReturnType<typeof generateTestCertificates>;
 
     beforeEach(() => {
-      RevocationRegistry.getInstance().reset();
+      RevocationRegistry.getInstance().initializeForTest();
       certs = generateTestCertificates();
     });
 
@@ -287,7 +287,7 @@ describe("Milestone 13-D Phase D2: Unit Verification Suite", () => {
 
     beforeEach(() => {
       registry = RevocationRegistry.getInstance();
-      registry.reset();
+      registry.initializeForTest();
       certs = generateTestCertificates();
     });
 
@@ -303,16 +303,16 @@ describe("Milestone 13-D Phase D2: Unit Verification Suite", () => {
 
     it("enforces strict 30-second freshness bound (fail-closed outage)", () => {
       // Simulate revocation sync timestamp 35 seconds ago
-      registry.setLastSyncTime(Date.now() - 35000);
+      registry.setLastSyncAgeMsForTest(35000);
 
       const validCert = new X509Certificate(certs.engineClientCert);
       expect(() => {
         registry.verifyPeerCertificate(validCert);
-      }).toThrow(/INTERNAL: Certificate revocation bus freshness bound exceeded/);
+      }).toThrow(/UNAVAILABLE: Certificate revocation bus freshness bound exceeded/);
     });
 
     it("permits valid certificates when revocation bus is fresh and serial unrevoked", () => {
-      registry.setLastSyncTime(Date.now() - 2000); // 2 seconds ago: fresh
+      registry.setLastSyncAgeMsForTest(2000); // 2 seconds ago: fresh
       const validCert = new X509Certificate(certs.engineClientCert);
       expect(() => {
         registry.verifyPeerCertificate(validCert);

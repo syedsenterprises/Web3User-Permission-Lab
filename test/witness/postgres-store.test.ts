@@ -1382,6 +1382,8 @@ describe("Milestone 13-D: D1 Backend Foundation (PostgreSQL 16 Witness Store)", 
       ALTER TABLE IF EXISTS witness_sequence_gaps OWNER TO web3user_admin;
       ALTER TABLE IF EXISTS witness_consensus_log OWNER TO web3user_admin;
       ALTER TABLE IF EXISTS witness_raft_state OWNER TO web3user_admin;
+      ALTER TABLE IF EXISTS witness_revocation_state OWNER TO web3user_admin;
+      ALTER TABLE IF EXISTS witness_revoked_certificates OWNER TO web3user_admin;
       ALTER SEQUENCE IF EXISTS witness_sequence_seq OWNER TO web3user_admin;
 
       GRANT USAGE ON SCHEMA public TO web3user_app;
@@ -1396,6 +1398,8 @@ describe("Milestone 13-D: D1 Backend Foundation (PostgreSQL 16 Witness Store)", 
       GRANT SELECT, INSERT ON witness_sequence_gaps TO web3user_app;
       GRANT SELECT, INSERT ON witness_consensus_log TO web3user_app;
       GRANT SELECT, INSERT, UPDATE ON witness_raft_state TO web3user_app;
+      GRANT SELECT, INSERT, UPDATE ON witness_revocation_state TO web3user_app;
+      GRANT SELECT, INSERT ON witness_revoked_certificates TO web3user_app;
       GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO web3user_app;
 
       REVOKE UPDATE, DELETE, TRUNCATE ON witness_receipts FROM web3user_app;
@@ -1403,6 +1407,8 @@ describe("Milestone 13-D: D1 Backend Foundation (PostgreSQL 16 Witness Store)", 
       REVOKE UPDATE, DELETE, TRUNCATE ON witness_sequence_gaps FROM web3user_app;
       REVOKE UPDATE, DELETE, TRUNCATE ON witness_consensus_log FROM web3user_app;
       REVOKE DELETE, TRUNCATE ON witness_raft_state FROM web3user_app;
+      REVOKE UPDATE, DELETE, TRUNCATE ON witness_revoked_certificates FROM web3user_app;
+      REVOKE DELETE, TRUNCATE ON witness_revocation_state FROM web3user_app;
       REVOKE CREATE ON SCHEMA public FROM web3user_app;
     `);
 

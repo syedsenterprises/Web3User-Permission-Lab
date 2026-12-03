@@ -22,11 +22,57 @@ export interface AuthenticatedPeer {
   rawCertPem?: string;
 }
 
+export class RevocationRollbackError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RevocationRollbackError";
+  }
+}
+
+export interface RevocationRegistryOptions {
+  maxFreshnessSeconds?: number;
+  monoClock?: () => bigint;
+}
+
+export interface RevocationFreshnessStatus {
+  synced: boolean;
+  fresh: boolean;
+  appliedRevision: string;
+  lastSyncAgeMs: number | null;
+  maxFreshnessSeconds: number;
+  revokedCount: number;
+}
+
+/**
+ * Normalizes X.509 certificate serial numbers consistently across hex formats
+ * (with/without 0x prefix, colons, uppercase, or leading zero padding).
+ */
+export function normalizeCertificateSerial(serialHex: string): string {
+  const stripped = serialHex.trim().toLowerCase().replace(/^0x/, "").replace(/:/g, "");
+  if (stripped.length === 0) {
+    return "";
+  }
+  const normalized = stripped.replace(/^0+/, "");
+  return normalized.length === 0 ? "0" : normalized;
+}
+
 export class RevocationRegistry {
   private static instance: RevocationRegistry;
   private revokedSerials = new Set<string>();
-  private lastSyncTimestamp: number = Date.now();
-  private maxFreshnessSeconds = 30; // Strict fail-closed bound: 30 seconds
+  private synced = false;
+  private lastSyncMonoNs: bigint | null = null;
+  private appliedRevision: bigint = -1n;
+  private readonly maxFreshnessSeconds: number;
+  private readonly monoClock: () => bigint;
+
+  constructor(options: RevocationRegistryOptions = {}) {
+    const maxFreshness = options.maxFreshnessSeconds ?? 30;
+    if (!Number.isFinite(maxFreshness) || maxFreshness <= 0) {
+      throw new Error(`Invalid maxFreshnessSeconds (${maxFreshness}); must be a positive finite number`);
+    }
+    this.maxFreshnessSeconds = maxFreshness;
+    this.monoClock = options.monoClock ?? (() => process.hrtime.bigint());
+  }
 
   static getInstance(): RevocationRegistry {
     if (!RevocationRegistry.instance) {
@@ -35,64 +81,189 @@ export class RevocationRegistry {
     return RevocationRegistry.instance;
   }
 
+  /**
+   * Resets the registry to cold-start unsynchronized state (fail-closed).
+   */
   reset(): void {
     this.revokedSerials.clear();
-    this.lastSyncTimestamp = Date.now();
-  }
-
-  setLastSyncTime(timestampMs: number): void {
-    this.lastSyncTimestamp = timestampMs;
-  }
-
-  getLastSyncTimestamp(): number {
-    return this.lastSyncTimestamp;
+    this.synced = false;
+    this.lastSyncMonoNs = null;
+    this.appliedRevision = -1n;
   }
 
   /**
-   * Atomically replace the revoked-serial set with a freshly fetched full set
-   * and mark the registry synced at this instant. Called ONLY by the
-   * revocation sync worker after a successful fetch from a real source.
-   * Never call this with an empty or guessed set: a failed fetch must leave
-   * the registry untouched so verification keeps failing closed.
+   * Explicit test-only helper to initialize a synchronized state without a database.
+   * Production code must use applyAuthoritativeSnapshot / applyAuthoritativeDelta.
    */
-  syncRevokedSerials(serials: Iterable<string>): void {
-    const next = new Set<string>();
-    for (const serial of serials) {
-      const clean = serial.toLowerCase().replace(/^0x/, "");
-      if (clean.length > 0) {
-        next.add(clean);
+  initializeForTest(options: { revokedSerials?: string[]; revision?: bigint; ageMs?: number } = {}): void {
+    this.revokedSerials.clear();
+    if (options.revokedSerials) {
+      for (const s of options.revokedSerials) {
+        const norm = normalizeCertificateSerial(s);
+        if (norm) this.revokedSerials.add(norm);
       }
     }
-    this.revokedSerials = next;
-    this.lastSyncTimestamp = Date.now();
+    this.appliedRevision = options.revision ?? 0n;
+    this.synced = true;
+    const ageMs = options.ageMs ?? 0;
+    this.lastSyncMonoNs = this.monoClock() - BigInt(Math.max(0, Math.round(ageMs))) * 1_000_000n;
   }
 
+  /**
+   * Explicit test-only helper to simulate synchronization age using monotonic clock offset.
+   */
+  setLastSyncAgeMsForTest(ageMs: number): void {
+    this.synced = true;
+    this.lastSyncMonoNs = this.monoClock() - BigInt(Math.round(ageMs)) * 1_000_000n;
+  }
+
+  /**
+   * Atomically applies a full authoritative snapshot from PostgreSQL.
+   * Rejects revision rollbacks to prevent stale snapshots from un-revoking certificates.
+   */
+  applyAuthoritativeSnapshot(
+    serials: Iterable<string>,
+    revision: bigint,
+    monoNowNs?: bigint,
+  ): void {
+    if (revision < 0n) {
+      throw new RevocationRollbackError(`Invalid negative revocation revision: ${revision}`);
+    }
+    if (this.synced && revision < this.appliedRevision) {
+      throw new RevocationRollbackError(
+        `Rejected stale revocation snapshot: revision ${revision} < applied ${this.appliedRevision}`,
+      );
+    }
+
+    const nextSet = new Set<string>();
+    for (const s of serials) {
+      const norm = normalizeCertificateSerial(s);
+      if (norm) {
+        nextSet.add(norm);
+      }
+    }
+
+    this.revokedSerials = nextSet;
+    this.appliedRevision = revision;
+    this.synced = true;
+    this.lastSyncMonoNs = monoNowNs ?? this.monoClock();
+  }
+
+  /**
+   * Applies an authoritative incremental delta from PostgreSQL.
+   * Requires prior initial synchronization and strictly non-decreasing revisions.
+   */
+  applyAuthoritativeDelta(
+    addedSerials: Iterable<string>,
+    newRevision: bigint,
+    monoNowNs?: bigint,
+  ): void {
+    if (!this.synced || this.appliedRevision < 0n) {
+      throw new RevocationRollbackError(
+        "Cannot apply incremental revocation delta before initial authoritative snapshot",
+      );
+    }
+    if (newRevision < this.appliedRevision) {
+      throw new RevocationRollbackError(
+        `Rejected revocation revision rollback: ${newRevision} < applied ${this.appliedRevision}`,
+      );
+    }
+
+    const normalizedAdditions: string[] = [];
+    for (const s of addedSerials) {
+      const norm = normalizeCertificateSerial(s);
+      if (norm) {
+        normalizedAdditions.push(norm);
+      }
+    }
+
+    if (newRevision === this.appliedRevision && normalizedAdditions.length > 0) {
+      throw new RevocationRollbackError(
+        `Inconsistent delta: non-empty additions at unchanged revision ${newRevision}`,
+      );
+    }
+
+    for (const norm of normalizedAdditions) {
+      this.revokedSerials.add(norm);
+    }
+
+    this.appliedRevision = newRevision;
+    this.lastSyncMonoNs = monoNowNs ?? this.monoClock();
+  }
+
+  /**
+   * Adds a serial locally to the revocation blocklist.
+   * SECURITY: Does NOT mark the registry as synced and does NOT refresh bus freshness.
+   */
   revokeSerial(serialHex: string): void {
-    this.revokedSerials.add(serialHex.toLowerCase().replace(/^0x/, ""));
-    this.lastSyncTimestamp = Date.now();
+    const norm = normalizeCertificateSerial(serialHex);
+    if (norm) {
+      this.revokedSerials.add(norm);
+    }
   }
 
   isRevoked(serialHex: string): boolean {
-    const clean = serialHex.toLowerCase().replace(/^0x/, "");
+    const clean = normalizeCertificateSerial(serialHex);
+    if (!clean) return false;
     return this.revokedSerials.has(clean);
   }
 
+  isFresh(): boolean {
+    if (!this.synced || this.lastSyncMonoNs === null) {
+      return false;
+    }
+    const elapsedNs = this.monoClock() - this.lastSyncMonoNs;
+    if (elapsedNs < 0n) {
+      return false;
+    }
+    return elapsedNs <= BigInt(this.maxFreshnessSeconds) * 1_000_000_000n;
+  }
+
+  getFreshnessStatus(): RevocationFreshnessStatus {
+    let lastSyncAgeMs: number | null = null;
+    if (this.synced && this.lastSyncMonoNs !== null) {
+      const elapsedNs = this.monoClock() - this.lastSyncMonoNs;
+      lastSyncAgeMs = elapsedNs >= 0n ? Number(elapsedNs / 1_000_000n) : null;
+    }
+    return {
+      synced: this.synced,
+      fresh: this.isFresh(),
+      appliedRevision: this.appliedRevision >= 0n ? this.appliedRevision.toString() : "unsynced",
+      lastSyncAgeMs,
+      maxFreshnessSeconds: this.maxFreshnessSeconds,
+      revokedCount: this.revokedSerials.size,
+    };
+  }
+
   assertFreshness(): void {
-    const ageSeconds = (Date.now() - this.lastSyncTimestamp) / 1000;
-    if (ageSeconds > this.maxFreshnessSeconds) {
+    if (!this.synced || this.lastSyncMonoNs === null) {
       const err = new Error(
-        `INTERNAL: Certificate revocation bus freshness bound exceeded (${ageSeconds.toFixed(1)}s > ${this.maxFreshnessSeconds}s); failing closed`,
+        "UNAVAILABLE: Certificate revocation bus has not completed initial authoritative synchronization; failing closed",
       );
-      (err as any).code = 13; // gRPC INTERNAL
+      (err as any).code = 14; // gRPC UNAVAILABLE
+      (err as any).retryAfterMs = 1000;
+      throw err;
+    }
+
+    const elapsedNs = this.monoClock() - this.lastSyncMonoNs;
+    const ageSeconds = Number(elapsedNs) / 1_000_000_000;
+    if (elapsedNs < 0n || elapsedNs > BigInt(this.maxFreshnessSeconds) * 1_000_000_000n) {
+      const err = new Error(
+        `UNAVAILABLE: Certificate revocation bus freshness bound exceeded (${ageSeconds.toFixed(1)}s > ${this.maxFreshnessSeconds}s); failing closed`,
+      );
+      (err as any).code = 14; // gRPC UNAVAILABLE
+      (err as any).retryAfterMs = 1000;
       throw err;
     }
   }
 
   verifyPeerCertificate(cert: X509Certificate): void {
     this.assertFreshness();
-    const serial = cert.serialNumber.toLowerCase();
+    const serial = cert.serialNumber;
     if (this.isRevoked(serial)) {
-      const err = new Error(`UNAUTHENTICATED: Certificate serial ${serial} is revoked`);
+      const err = new Error(
+        `UNAUTHENTICATED: Certificate serial ${normalizeCertificateSerial(serial)} is revoked`,
+      );
       (err as any).code = 16; // gRPC UNAUTHENTICATED
       throw err;
     }
@@ -103,6 +274,7 @@ export class PeerAuthorizer {
   static extractPeer(
     certRaw: Buffer | string | X509Certificate,
     caCert?: Buffer | string | X509Certificate,
+    registry: RevocationRegistry = RevocationRegistry.getInstance(),
   ): AuthenticatedPeer {
     let cert: X509Certificate;
     try {
@@ -147,9 +319,9 @@ export class PeerAuthorizer {
     }
 
     // 3. Verify certificate revocation status and 30-second freshness bound
-    RevocationRegistry.getInstance().verifyPeerCertificate(cert);
+    registry.verifyPeerCertificate(cert);
 
-    const serialNumber = cert.serialNumber.toLowerCase();
+    const serialNumber = normalizeCertificateSerial(cert.serialNumber);
     const sanUris: string[] = [];
 
     // Parse subjectAltName for URI:spiffe://... or DNS:...

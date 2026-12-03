@@ -10,7 +10,7 @@ export * from "./dependency-validator.js";
 export * from "./circuit-breaker.js";
 export * from "./idempotency.js";
 export * from "./auth.js";
-export * from "./revocation-sync.js";
+export * from "./revocation-worker.js";
 export * from "./signing.js";
 export * from "./grpc-service.js";
 export * from "./grpc-server.js";

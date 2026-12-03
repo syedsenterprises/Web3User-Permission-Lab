@@ -56,6 +56,10 @@ export class GrpcWitnessServiceImpl {
     return this.signer;
   }
 
+  getPool(): pg.Pool {
+    return this.pool;
+  }
+
   // ==========================================================================
   // Helper: SHA-256
   // ==========================================================================

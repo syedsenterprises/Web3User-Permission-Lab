@@ -12,12 +12,12 @@ import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import { DependencyPinValidator } from "./dependency-validator.js";
 import { GrpcWitnessServiceImpl } from "./grpc-service.js";
-import { PeerAuthorizer, type AuthenticatedPeer } from "./auth.js";
+import { PeerAuthorizer, RevocationRegistry, type AuthenticatedPeer } from "./auth.js";
 import {
-  FileRevocationSource,
-  RevocationSyncWorker,
-  type RevocationSyncSource,
-} from "./revocation-sync.js";
+  RevocationFreshnessWorker,
+  type RevocationWorkerStatus,
+} from "./revocation-worker.js";
+import type { EtcdClientAdapter } from "./etcd-client-adapter.js";
 import { X509Certificate } from "node:crypto";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -31,17 +31,15 @@ export interface GrpcServerOptions {
   port?: number;
   host?: string;
   skipDependencyCheck?: boolean;
-  /**
-   * Revocation sync source for the mTLS RevocationRegistry (BLK-02 fix).
-   * Provide either `revocationSource` or `revocationListPath`. When neither
-   * is given, no sync worker runs and peer verification keeps failing closed
-   * ~30 seconds after startup, as before — the server logs a warning.
-   */
-  revocationSource?: RevocationSyncSource;
-  /** Path to a JSON revocation list file ({ "revokedSerials": [...] }). */
-  revocationListPath?: string;
-  /** Milliseconds between revocation sync ticks. Must be < 30,000. Default 10,000. */
-  revocationSyncIntervalMs?: number;
+  revocationRegistry?: RevocationRegistry;
+  revocationWorker?: RevocationFreshnessWorker;
+  etcdAdapter?: EtcdClientAdapter;
+}
+
+export interface ServerReadinessStatus {
+  alive: boolean;
+  ready: boolean;
+  revocation: RevocationWorkerStatus | null;
 }
 
 export interface StartedGrpcWitnessServer {
@@ -49,6 +47,7 @@ export interface StartedGrpcWitnessServer {
   port: number;
   host: string;
   stop: () => Promise<void>;
+  getReadiness: () => ServerReadinessStatus;
 }
 
 export async function startGrpcWitnessServer(
@@ -67,42 +66,33 @@ export async function startGrpcWitnessServer(
   }
 
   let server: grpc.Server | null = null;
-  let revocationWorker: RevocationSyncWorker | null = null;
+  let worker: RevocationFreshnessWorker | null = null;
+  let workerStarted = false;
+  let registry: RevocationRegistry;
 
-  // BLK-02 fix: start the revocation sync worker so the 30-second freshness
-  // bound is actually maintained in production. Without a configured source
-  // the registry goes stale after 30s and verification fails closed.
-  function startRevocationSync(): void {
-    const source =
-      options.revocationSource ??
-      (options.revocationListPath
-        ? new FileRevocationSource(options.revocationListPath)
-        : null);
-    if (!source) {
-      console.warn(
-        "[web3user] No revocation sync source configured: mTLS peer verification will fail closed ~30s after startup. Set revocationSource or revocationListPath.",
-      );
-      return;
-    }
-    revocationWorker = new RevocationSyncWorker(source, {
-      intervalMs: options.revocationSyncIntervalMs,
-      onError: (err) => {
-        console.error(`[web3user] Revocation sync failed (failing closed): ${err.message}`);
-      },
+  if (options.revocationWorker) {
+    worker = options.revocationWorker;
+    registry = worker.getRegistry();
+  } else if (typeof options.serviceImpl.getPool === "function" && options.serviceImpl.getPool()) {
+    registry = options.revocationRegistry ?? new RevocationRegistry();
+    worker = new RevocationFreshnessWorker({
+      pool: options.serviceImpl.getPool(),
+      registry,
+      etcdAdapter: options.etcdAdapter,
     });
-    revocationWorker.start();
-  }
-
-  function stopRevocationSync(): void {
-    if (revocationWorker) {
-      revocationWorker.stop();
-      revocationWorker = null;
-    }
+  } else {
+    registry = options.revocationRegistry ?? RevocationRegistry.getInstance();
   }
 
   try {
     // Step 1: Execute Startup Outbox Reconciliation Sweep
     await options.serviceImpl.startupOutboxReconciliationSweep();
+
+    // Step 1.5: Complete initial authoritative certificate revocation sync BEFORE binding listener
+    if (worker) {
+      await worker.start();
+      workerStarted = true;
+    }
 
     // Step 2: Load Protocol Buffers Definition
     const protoPath = path.join(__dirname, "proto", "witness.proto");
@@ -140,7 +130,7 @@ export async function startGrpcWitnessServer(
         throw err;
       }
 
-      return PeerAuthorizer.extractPeer(peerCert, options.caCert);
+      return PeerAuthorizer.extractPeer(peerCert, options.caCert, registry);
     }
 
     // Adapter wrapping async service methods to standard gRPC callback signature
@@ -173,6 +163,9 @@ export async function startGrpcWitnessServer(
             details: authErr.message,
             metadata: new grpc.Metadata(),
           };
+          if ((authErr as any).retryAfterMs) {
+            grpcErr.metadata.set("retry-after-ms", String((authErr as any).retryAfterMs));
+          }
           callback(grpcErr, null);
         }
       };
@@ -217,15 +210,19 @@ export async function startGrpcWitnessServer(
         }
 
         let shutdownPromise: Promise<void> | null = null;
+        let serverStopped = false;
 
         const stop = (): Promise<void> => {
           if (shutdownPromise) {
             return shutdownPromise;
           }
 
+          serverStopped = true;
           shutdownPromise = (async () => {
-            stopRevocationSync();
             try {
+              if (worker) {
+                await worker.stop();
+              }
               await new Promise<void>((res) => {
                 server!.tryShutdown(() => res());
               });
@@ -239,20 +236,34 @@ export async function startGrpcWitnessServer(
           return shutdownPromise;
         };
 
-        startRevocationSync();
+        const getReadiness = (): ServerReadinessStatus => {
+          const revStatus = worker ? worker.getStatus() : null;
+          const alive = !serverStopped && (revStatus ? revStatus.alive : true);
+          const ready = !serverStopped && registry.isFresh() && (revStatus ? revStatus.ready : true);
+          return {
+            alive,
+            ready,
+            revocation: revStatus,
+          };
+        };
 
         const started: StartedGrpcWitnessServer = {
           server: server!,
           port: boundPort,
           host,
           stop,
+          getReadiness,
         };
 
         resolve(started);
       });
     });
   } catch (startupErr) {
-    stopRevocationSync();
+    if (worker && workerStarted) {
+      try {
+        await worker.stop();
+      } catch {}
+    }
     if (server) {
       try {
         server.forceShutdown();

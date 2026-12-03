@@ -108,8 +108,17 @@ export class RemoteDurableWitnessClient implements MonotonicWitnessAdapter {
       case grpc.status.ALREADY_EXISTS:
         return new WitnessConflictError(message, err);
       case grpc.status.DEADLINE_EXCEEDED:
-      case grpc.status.UNAVAILABLE:
-        return new WitnessUnavailableError(message, err);
+      case grpc.status.UNAVAILABLE: {
+        const unavailErr = new WitnessUnavailableError(message, err);
+        const retryMeta = err?.metadata?.get?.("retry-after-ms");
+        if (Array.isArray(retryMeta) && retryMeta.length > 0) {
+          const parsed = Number(retryMeta[0]);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            (unavailErr as any).retryAfterMs = parsed;
+          }
+        }
+        return unavailErr;
+      }
       case grpc.status.PERMISSION_DENIED:
       case grpc.status.UNAUTHENTICATED:
         const secErr = new Error(`WitnessSecurityError: ${message}`);

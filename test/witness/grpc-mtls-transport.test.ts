@@ -13,6 +13,10 @@ import { startGrpcWitnessServer, type StartedGrpcWitnessServer } from "../../src
 import { RemoteDurableWitnessClient } from "../../src/witness/remote-witness-client.js";
 import { LocalEd25519WitnessSigner } from "../../src/witness/signing.js";
 import { RevocationRegistry } from "../../src/witness/auth.js";
+import {
+  RevocationFreshnessWorker,
+  revokeCertificateInPostgres,
+} from "../../src/witness/revocation-worker.js";
 import { PostgresWitnessStore } from "../../src/witness/postgres-store.js";
 
 const { Pool } = pg;
@@ -22,6 +26,7 @@ describe("Milestone 13-D Phase D2: Real TCP/mTLS 1.3 Transport Tests", () => {
   let pool: pg.Pool;
   let store: PostgresWitnessStore;
   let serverInstance: StartedGrpcWitnessServer;
+  let revocationWorker: RevocationFreshnessWorker;
   let serverEndpoint: string;
   const testEpochId = "test-mtls-epoch-1";
 
@@ -39,7 +44,13 @@ describe("Milestone 13-D Phase D2: Real TCP/mTLS 1.3 Transport Tests", () => {
     const signer = new LocalEd25519WitnessSigner("test-witness-mtls");
     const serviceImpl = new GrpcWitnessServiceImpl({ pool, signer });
 
-    // Start Real gRPC Server with mTLS 1.3
+    // Start Real gRPC Server with mTLS 1.3 and PostgreSQL-backed RevocationFreshnessWorker
+    revocationWorker = new RevocationFreshnessWorker({
+      pool,
+      registry: new RevocationRegistry(),
+      pollIntervalMs: 5000,
+    });
+
     serverInstance = await startGrpcWitnessServer({
       serviceImpl,
       caCert: certs.caCert,
@@ -48,6 +59,7 @@ describe("Milestone 13-D Phase D2: Real TCP/mTLS 1.3 Transport Tests", () => {
       port: 0, // OS assigns free ephemeral port
       host: "127.0.0.1",
       skipDependencyCheck: false,
+      revocationWorker,
     });
 
     serverEndpoint = `localhost:${serverInstance.port}`;
@@ -97,8 +109,13 @@ describe("Milestone 13-D Phase D2: Real TCP/mTLS 1.3 Transport Tests", () => {
   // 2. Certificate Revocation Handshake Enforcement
   // ==========================================================================
   it("rejects connection when peer certificate serial is revoked", async () => {
-    // Add revoked serial to blocklist
-    RevocationRegistry.getInstance().revokeSerial(certs.revokedSerial);
+    // Authoritatively revoke serial in PostgreSQL and synchronize worker
+    await revokeCertificateInPostgres(pool, {
+      serialHex: certs.revokedSerial,
+      reason: "TEST_COMPROMISED_KEY",
+      revokedBy: "test-mtls-suite",
+    });
+    await revocationWorker.syncOnce();
 
     const client = new RemoteDurableWitnessClient({
       endpoint: serverEndpoint,
