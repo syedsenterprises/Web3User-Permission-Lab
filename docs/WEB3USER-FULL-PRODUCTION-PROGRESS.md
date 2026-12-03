@@ -1,5 +1,7 @@
 # Web3User — Whole-Platform Production Progress Baseline
 
+> **Historical Baseline Notice (Superseded as of 03 December 2026):** The November 25, 2026 `feature/m13-d-consensus` snapshot below (`0fa8d15` / `f69da6b`, `929/929` tests, `BLK-01` open) is preserved for historical traceability only. For the current reconciled production-readiness state on `main` (`9ee783b9c286d535956ff0280ee8dae76927f132`, code `616d4572b4477dc3627c198083f3a2a2a00b7c48`, `1,003` passed / `6` skipped across `55` files, `BLK-01` closed, `BLK-02` implemented & CI-verified pending production activation, `BLK-03`–`BLK-12` open), see [docs/WEB3USER-AUTHORITATIVE-PRODUCTION-READINESS-ASSESSMENT-2026-12-03.md](WEB3USER-AUTHORITATIVE-PRODUCTION-READINESS-ASSESSMENT-2026-12-03.md).
+
 **Document ID:** `docs/WEB3USER-FULL-PRODUCTION-PROGRESS.md`  
 **Assessment Date:** November 25, 2026  
 **Repository:** `C:/Users/syeds/Projects/Web3User` (`origin`: `https://github.com/syedsenterprises/Web3User-Permission-Lab.git`)  
@@ -75,7 +77,7 @@ However, **none of the live-environment, multi-node, cloud-provider, disaster-re
 | Blocker ID | Area | Current Evidence / Gap | Severity |
 | :--- | :--- | :--- | :---: |
 | **BLK-01** | **Uncommitted Stage 2-B.2 & Diverged `main`** | Stage 2-B.0/2-B.1/2-B.2 deliverables are untracked on `feature/m13-d-consensus`; `main` is at `0fa8d15`; CI only runs on `main`. | **Critical** |
-| **BLK-02** | **Revocation Freshness (`30s` Fail-Closed Gate)** | **Implemented & CI-Verified (`dc19ab8`, `616d457`):** PostgreSQL-authoritative `RevocationFreshnessWorker` (`Migration 005`), per-process monotonic freshness, fail-closed `UNAVAILABLE (14)`, optional `etcd` watch + PG polling fallback, `1,003/1,009` (`55` files) & CI/CodeQL passing; pending production activation. | **Implemented (Pending Prod Activation)** |
+| **BLK-02** | **Revocation Freshness (`30s` Fail-Closed Gate)** | **Implemented & CI-Verified (`dc19ab8`, `616d457`):** PostgreSQL-authoritative `RevocationFreshnessWorker` (`Migration 005`), per-process monotonic freshness, fail-closed `UNAVAILABLE (14)`, optional `etcd` watch + PG polling fallback, `1,003 passed; 6 skipped; 1,009 total across 55 test files` (6 skipped are env-gated live AWS S3 tests) & CI/CodeQL passing; pending production activation. | **Implemented (Pending Prod Activation)** |
 | **BLK-03** | **Live AWS KMS / GCP Cloud KMS Validation** | Only offline/mocked provider responses tested (`docs/OPERATIONS.md` §6.5); live cloud KMS calls, IAM revocation latency, and HSM fault isolation unverified. | **Critical** |
 | **BLK-04** | **Air-Gapped Backup Key Ceremony** | Offline key generation, custody protocol, and physical Safes A/B provisioning are incomplete. | **Critical** |
 | **BLK-05** | **Cross-Store Restoration & RPO/RTO Drills** | No measured, repeatable restore drills coordinating PostgreSQL, etcd, and SQLite; RPO/RTO targets unproven. | **Critical** |

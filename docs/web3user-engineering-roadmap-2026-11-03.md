@@ -1,8 +1,11 @@
 # Web3User Permission Lab — Engineering Status & Roadmap
 
-**Snapshot date:** 03 December 2026 (BLK-02 Implementation & CI Synchronization)  
-**Primary branch:** `main` (`PR #9` merged + `BLK-02` implemented)  
-**`main` HEAD:** `616d4572b4477dc3627c198083f3a2a2a00b7c48` (following `BLK-02` commit `dc19ab85e6ef19d8e5434898f93167ac5fdb1eca`)  
+**Snapshot date:** 03 December 2026 (BLK-02 Implementation & CI Synchronization)
+**Primary branch:** `main` (`PR #9` merged + `BLK-02` implemented)
+**Current `main` HEAD:** `9ee783b9c286d535956ff0280ee8dae76927f132` (documentation synchronization)
+**Latest code commit:** `616d4572b4477dc3627c198083f3a2a2a00b7c48` (`BLK-02` cleanup)
+**BLK-02 implementation commit:** `dc19ab85e6ef19d8e5434898f93167ac5fdb1eca`
+**Authoritative Readiness Assessment:** [docs/WEB3USER-AUTHORITATIVE-PRODUCTION-READINESS-ASSESSMENT-2026-12-03.md](WEB3USER-AUTHORITATIVE-PRODUCTION-READINESS-ASSESSMENT-2026-12-03.md)
 **Public release tag:** `v0.1.0-rc.1` (historical; not the current `main` head)  
 
 ## Current state
@@ -87,19 +90,20 @@ The project is on `main` with milestones M0–M13-C.1, **FN-SEC-01 (Cloud KMS/HS
 | M11 — monotonic witness adapter and fail-closed recovery | Committed |
 | M12 / M13-B — durable monotonic witness and bounded reconciliation | Committed |
 | M13-C / 13-C.1 — durable witness lifecycle integration and startup synchronization remediation | Committed on `main` |
-| M13-D — durable witness / consensus foundation | Committed on `feature/m13-d-consensus` (HEAD: `ef21964`) |
+| M13-D — durable witness / consensus foundation (Stage 2-B.1–2-B.3) | **Merged on `main`** (PR #2 `b0c6bf5`, PR #9 `22f02e5`; Stage 2-B.3 provides a 3-node `etcd` integration/test harness & AWS S3 adapter — **not** a production multi-node Raft cluster) |
 | M13-D real-etcd integration harness (Stage 2-A.2) | **Accepted (Single-Node Scope)**; 26/26 tests passed natively |
 | DR-2B — non-root Docker + isolated Compose verification | Accepted; 655/655 Linux-compatible tests |
 | Phase 1-A — protect deployment/verification source files | Complete; commit pushed (`25bfe62`) |
 | Security Audit & Git Hygiene — secret scanning & ignore hardening | Complete; commit pushed (`ec76386`) |
 | **FN-SEC-01 — Cloud KMS/HSM signing adapter & verification (Steps 1–4)** | **Complete & Accepted; committed and pushed (`ef21964`); 760/760 tests passed** |
-| Stage 2-B / Stage 3 — consensus state machine & multi-node Raft cluster | Strictly unauthorized and unstarted |
-| Production readiness | Partially unlocked (KMS adapters & receipt preimages completed; blocked by open revocation, backup, and recovery gates) |
+| **BLK-02 — Revocation Freshness Worker** | **Implemented, pushed, locally validated, CI-verified (`47088324196`), and CodeQL-verified (`47088324107`)** (`dc19ab8`, `616d457`); production activation pending |
+| Stage 3-A — Production multi-node `etcd`/Raft cluster & failover (`BLK-08`) | **Open / Unauthorized** |
+| Production readiness | **Not ready for production** (`BLK-01` closed; `BLK-02` implemented & CI-verified, pending production activation; `BLK-03`–`BLK-12` open) |
 | Stable public release | Not released |
 
 ## Production blockers
 
-1. **Revocation freshness:** Needs reliable background synchronization; the current 30-second fail-closed gate remains a production blocker.
+1. **Revocation freshness (`BLK-02`):** **Implemented, pushed, locally validated, CI-verified, and CodeQL-verified (`dc19ab8`, `616d457`).** Uses PostgreSQL as the authoritative durable revocation source, per-process monotonic freshness tracking, cold-start fail-closed behavior (`UNAVAILABLE (14)`), and optional `etcd` watch acceleration with PostgreSQL polling fallback. **Production activation remains pending.**
 2. ~~**Receipt preimage compatibility:**~~ **RESOLVED by FN-SEC-01 Step 2B.** PureEd25519 canonical signing preimage format unified and validated between Engine and gRPC witness service.
 3. ~~**Hardware-backed signing:**~~ **RESOLVED by FN-SEC-01 Steps 1–4.** AWS KMS (`ECC_NIST_EDWARDS25519`) and GCP Cloud KMS (`EC_SIGN_ED25519`) signing adapters authored, verified, hardened with CRC32C descriptor validation, signer factory production guardrails, fail-closed error mappings, and hermetic PostgreSQL E2E pipeline (`test/witness/cloud-kms-e2e-pipeline.test.ts`).
 4. **Air-gapped backup encryption key ceremony:** Key generation, offline custody, and physical Safes A/B provisioning are not complete.
@@ -110,13 +114,13 @@ The project is on `main` with milestones M0–M13-C.1, **FN-SEC-01 (Cloud KMS/HS
 
 ## Next sequence
 
-1. Address the open production blockers in Section 5:
-   - Implement revocation freshness background worker.
-   - Complete air-gapped backup key ceremony and offline custody protocol.
-   - Execute PostgreSQL / etcd / SQLite cross-store disaster recovery drills.
-   - Measure RPO/RTO with repeatable failure-and-restore drills.
-   - Obtain formal independent commercial security audit before any production deployment.
-2. Plan Stage 2-B / Stage 3 multi-node Raft cluster validation (when authorized).
+1. Address the open production gates:
+   - Activate `BLK-02` revocation freshness enforcement in production (implementation, local validation, CI, and CodeQL complete; production activation pending).
+   - Complete live AWS/GCP KMS (`BLK-03`), live S3/GCS (`BLK-07`), and PostgreSQL TLS/HA/PITR/roles (`BLK-06`) validation.
+   - Complete air-gapped backup key ceremony (`BLK-04`) and cross-store disaster recovery drills (`BLK-05`).
+   - Measure RPO/RTO with repeatable failure-and-restore drills and establish 24h observability baseline (`BLK-09`).
+   - Obtain formal independent commercial security audit (`BLK-10`) before any production deployment.
+2. Plan Stage 3-A production multi-node `etcd`/Raft cluster validation (`BLK-08`, when authorized; Stage 2-B.1–2-B.3 test harness/adapters are already merged on `main`).
 
 **Scope warning:** The Cloudflare site is a static project-information preview. It does not mean the authorization engine, PostgreSQL witness service, or consensus path is deployed as a hosted production backend.
 

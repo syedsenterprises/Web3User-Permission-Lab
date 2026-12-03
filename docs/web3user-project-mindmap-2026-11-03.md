@@ -1,9 +1,12 @@
 # Web3User Permission Lab — System Mindmap & Engineering Roadmap
 
-**Status snapshot:** 03 December 2026 (Updated for `BLK-02` completion)  
-**Repository:** `syedsenterprises/Web3User-Permission-Lab`  
-**Primary branch:** `main` (`PR #9` merged + `BLK-02` implemented)  
-**`main` HEAD:** `616d4572b4477dc3627c198083f3a2a2a00b7c48` (following `dc19ab85e6ef19d8e5434898f93167ac5fdb1eca`)  
+**Status snapshot:** 03 December 2026 (Updated for `BLK-02` completion)
+**Repository:** `syedsenterprises/Web3User-Permission-Lab`
+**Primary branch:** `main` (`PR #9` merged + `BLK-02` implemented)
+**Current `main` HEAD:** `9ee783b9c286d535956ff0280ee8dae76927f132` (documentation synchronization)
+**Latest code commit:** `616d4572b4477dc3627c198083f3a2a2a00b7c48` (`BLK-02` cleanup)
+**BLK-02 implementation commit:** `dc19ab85e6ef19d8e5434898f93167ac5fdb1eca`
+**Authoritative Readiness Assessment:** [docs/WEB3USER-AUTHORITATIVE-PRODUCTION-READINESS-ASSESSMENT-2026-12-03.md](WEB3USER-AUTHORITATIVE-PRODUCTION-READINESS-ASSESSMENT-2026-12-03.md)
 **Public release tag:** `v0.1.0-rc.1` (historical release-candidate tag; not the current `main` HEAD)  
 **Status:** M0–M13-C.1, **FN-SEC-01** (Cloud KMS/HSM Signing Adapter, mock-verified in CI; live `BLK-03` open), **M13-D Stages 2-B.1, 2-B.2, and 2-B.3** (3-node real-`etcd` test harness & AWS S3 adapter; not production Raft), and **BLK-02** (PostgreSQL-authoritative `RevocationFreshnessWorker` with independent per-process monotonic freshness, fail-closed enforcement, and optional `etcd` watch acceleration; local & CI verified, pending production activation) merged on `main`. Regression suite: **1,003 passed, 6 env-gated live S3 skipped, 0 failures across 55 test files**. CI (`47088324196`, `#45`) and CodeQL (`47088324107`, `#31`) passing. `BLK-01` closed; `BLK-02` implemented & CI-verified (pending production activation); `BLK-03`–`BLK-12` open.  
 **Important:** This is a development-stage, off-chain authorization SDK. It is not a production wallet, hosted authorization API, transaction broadcaster, custody system, or independently audited security product.  
@@ -34,7 +37,8 @@
 - **Milestone 11:** monotonic witness adapter and fail-closed recovery — committed.
 - **Milestones 12 / 13-B:** durable monotonic witness and bounded reconciliation pipeline — committed.
 - **Milestones 13-C / 13-C.1:** durable witness lifecycle integration and startup synchronization vulnerability remediation — committed on `main`.
-- **Milestone 13-D:** durable witness / consensus foundation — committed on development branch `feature/m13-d-consensus` (HEAD: `ef21964`).
+- **Milestone 13-D:** durable witness / consensus foundation — Stages 2-B.1, 2-B.2 (`PR #2`, `b0c6bf5`), and 2-B.3 (`PR #9`, `22f02e5`) merged on `main`. Stage 2-B.3 provides a 3-node `etcd` integration/test harness and AWS S3 adapter (**not** a production multi-node Raft deployment).
+- **BLK-02 Revocation Freshness Worker (`dc19ab8`, `616d457`):** **Implemented, pushed, locally validated, CI-verified (`47088324196`), and CodeQL-verified (`47088324107`)**. PostgreSQL is the authoritative revocation source with per-process monotonic freshness, cold-start fail-closed behavior, and optional `etcd` watch acceleration with PostgreSQL polling fallback. Production activation remains pending.
 - **M13-D real-etcd integration (Stage 2-A.2):** single-node real-etcd integration harness is **ACCEPTED** (26/26 tests passed in 12.61s natively on Windows 11 AMD64 against official etcd v3.5.18 on HEAD `ec76386`). Multi-node Raft clustering, quorum partitions, and leader elections remain future Stage 2-B / Stage 3 work and are not authorized by this acceptance.
 - **FN-SEC-01 Cloud KMS/HSM signing adapter (Steps 1–4):** **ACCEPTED, COMMITTED, AND PUSHED (`ef21964`)**. PureEd25519 canonical signing preimage format unified, AWS KMS and GCP Cloud KMS adapters authored with CRC32C descriptor verification and canonical raw-key SHA-256 fingerprint validation, production guardrails enforced (prohibiting local signers in production), and hermetic PostgreSQL E2E pipeline validated across recovery paths (760/760 tests passing).
 
@@ -83,24 +87,26 @@ These are open engineering requirements, not completed features:
 | M11: monotonic witness adapter | Committed | Milestone 11 commit |
 | M12 / M13-B: witness and reconciliation pipeline | Committed | Milestone 12 / 13-B commit |
 | M13-C / 13-C.1: durable witness lifecycle integration | Committed on main | Main-branch commit `0fa8d15` |
-| M13-D: durable witness / consensus foundation | Committed on development branch | Commit `5f620e2` in `feature/m13-d-consensus` (HEAD: `ef21964`) |
+| M13-D: durable witness / consensus foundation (Stages 2-B.1–2-B.3) | **Merged on `main`** (PR #2 `b0c6bf5`, PR #9 `22f02e5`; 3-node `etcd` test harness & S3 adapter only — **not** production Raft) |
 | M13-D real-etcd integration validation (Stage 2-A.2) | **Accepted (Single-Node Scope)** | Fresh native Windows validation (26/26 passed in 12.61s on `ec76386`); commit `5f620e2` |
 | DR-2B: reproducible Linux Compose harness | Accepted | 655/655 Linux-compatible tests; 26 Windows real-etcd tests excluded |
 | Phase 1-A: source protection | Complete | Commit `25bfe62` pushed; local and remote branch synchronized |
 | Security audit & Git hygiene | Complete | Commit `ec76386` pushed; Gitleaks clean across all Git commits |
 | **FN-SEC-01: Cloud KMS/HSM signing adapter & verification (Steps 1–4)** | **Accepted & Pushed (`ef21964`)** | 18 deliverable files; 760/760 tests passed; independent acceptance audit PASS |
-| Stage 2-B / Stage 3: multi-node Raft cluster | Strictly unauthorized | Blocked by production readiness sequencing |
-| Production readiness | Partially unlocked | KMS adapters & receipt preimages completed; blocked by open revocation, backup, and recovery gates |
+| **BLK-02: Revocation Freshness Worker** | **Implemented, Pushed & CI/CodeQL-Verified** | `dc19ab8`, `616d457`; CI `47088324196` & CodeQL `47088324107` passing; **production activation pending** |
+| Stage 3-A: production multi-node `etcd`/Raft cluster (`BLK-08`) | **Open / Unauthorized** | Blocked by production readiness sequencing |
+| Production readiness | **Not ready for production** | `BLK-01` closed; `BLK-02` implemented & CI-verified (pending prod activation); `BLK-03`–`BLK-12` open |
 | Public stable release | Not released | Requires release criteria, CI evidence, and security review |
 
 ## 7. Next recommended sequence
 
-1. Address the open production blockers in Section 5:
-   - Implement revocation freshness background worker.
-   - Complete offline backup-key ceremony and cross-store restore/reconciliation exercises.
-   - Measure RPO/RTO with repeatable failure-and-restore drills.
-   - Commission an independent commercial security review before any production use or stable release.
-2. Plan Stage 2-B / Stage 3 multi-node Raft cluster validation (when authorized).
+1. Address the open production gates:
+   - Activate `BLK-02` revocation freshness enforcement in production (implementation, local validation, CI, and CodeQL complete; production activation pending).
+   - Complete live AWS/GCP KMS (`BLK-03`), live S3/GCS (`BLK-07`), and PostgreSQL TLS/HA/PITR/roles (`BLK-06`) validation.
+   - Complete offline backup-key ceremony (`BLK-04`) and cross-store restore/reconciliation exercises (`BLK-05`).
+   - Measure RPO/RTO with repeatable failure-and-restore drills and establish 24h observability baseline (`BLK-09`).
+   - Commission an independent commercial security review (`BLK-10`) before any production use or stable release.
+2. Plan Stage 3-A production multi-node `etcd`/Raft cluster validation (`BLK-08`, when authorized).
 
 ---
 
@@ -126,10 +132,12 @@ Web3User Permission Lab
 |   +-- M11 monotonic witness adapter [COMMITTED]
 |   +-- M12 / M13-B reconciliation pipeline [COMMITTED]
 |   +-- M13-C / C.1 durable witness integration [MAIN]
-|   +-- M13-D consensus foundation [DEV BRANCH — HEAD: ef21964]
+|   +-- M13-D consensus & persistence (Stages 2-B.1–2-B.3) [MERGED ON MAIN — PR #2 / PR #9]
+|   +-- Stage 2-B.3 3-node etcd test harness & S3 adapter [TEST HARNESS ONLY — NOT PROD RAFT]
 |   +-- Real-etcd integration harness (Stage 2-A.2) [ACCEPTED — SINGLE-NODE ONLY]
 |   +-- FN-SEC-01 Cloud KMS/HSM signing adapter (Steps 1-4) [ACCEPTED & PUSHED]
-|   +-- Stage 2-B / Stage 3 multi-node Raft cluster [UNSTARTED — UNAUTHORIZED]
+|   +-- BLK-02 Revocation Freshness Worker [IMPLEMENTED & CI/CODEQL-VERIFIED — PENDING PROD ACTIVATION]
+|   +-- Stage 3-A production multi-node etcd/Raft cluster (BLK-08) [OPEN / UNAUTHORIZED]
 |
 +-- Verification and source protection
 |   +-- Docker non-root verification image [ACCEPTED]
