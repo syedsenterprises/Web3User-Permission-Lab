@@ -75,7 +75,7 @@ However, **none of the live-environment, multi-node, cloud-provider, disaster-re
 | Blocker ID | Area | Current Evidence / Gap | Severity |
 | :--- | :--- | :--- | :---: |
 | **BLK-01** | **Uncommitted Stage 2-B.2 & Diverged `main`** | Stage 2-B.0/2-B.1/2-B.2 deliverables are untracked on `feature/m13-d-consensus`; `main` is at `0fa8d15`; CI only runs on `main`. | **Critical** |
-| **BLK-02** | **Revocation Freshness (`30s` Fail-Closed Gate)** | `RevocationRegistry.maxFreshnessSeconds = 30` (`src/witness/auth.ts:29`) has no reliable background synchronization worker; stale CRL/revocation halts traffic after 30s. | **Critical** |
+| **BLK-02** | **Revocation Freshness (`30s` Fail-Closed Gate)** | **Implemented & CI-Verified (`dc19ab8`, `616d457`):** PostgreSQL-authoritative `RevocationFreshnessWorker` (`Migration 005`), per-process monotonic freshness, fail-closed `UNAVAILABLE (14)`, optional `etcd` watch + PG polling fallback, `1,003/1,009` (`55` files) & CI/CodeQL passing; pending production activation. | **Implemented (Pending Prod Activation)** |
 | **BLK-03** | **Live AWS KMS / GCP Cloud KMS Validation** | Only offline/mocked provider responses tested (`docs/OPERATIONS.md` §6.5); live cloud KMS calls, IAM revocation latency, and HSM fault isolation unverified. | **Critical** |
 | **BLK-04** | **Air-Gapped Backup Key Ceremony** | Offline key generation, custody protocol, and physical Safes A/B provisioning are incomplete. | **Critical** |
 | **BLK-05** | **Cross-Store Restoration & RPO/RTO Drills** | No measured, repeatable restore drills coordinating PostgreSQL, etcd, and SQLite; RPO/RTO targets unproven. | **Critical** |

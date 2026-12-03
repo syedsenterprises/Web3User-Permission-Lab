@@ -1,11 +1,11 @@
 # Web3User Permission Lab — System Mindmap & Engineering Roadmap
 
-**Status snapshot:** 29 November 2026 (Updated from 3 November 2026 baseline)  
+**Status snapshot:** 03 December 2026 (Updated for `BLK-02` completion)  
 **Repository:** `syedsenterprises/Web3User-Permission-Lab`  
-**Primary branch:** `main` (`PR #9` merged)  
-**`main` HEAD:** `7f970ef17baa38e7084b8787c22d619634f05849`  
+**Primary branch:** `main` (`PR #9` merged + `BLK-02` implemented)  
+**`main` HEAD:** `616d4572b4477dc3627c198083f3a2a2a00b7c48` (following `dc19ab85e6ef19d8e5434898f93167ac5fdb1eca`)  
 **Public release tag:** `v0.1.0-rc.1` (historical release-candidate tag; not the current `main` HEAD)  
-**Status:** M0–M13-C.1, **FN-SEC-01** (Cloud KMS/HSM Signing Adapter, mock-verified in CI; live `BLK-03` open), and **M13-D Stages 2-B.1, 2-B.2, and 2-B.3** (3-node real-`etcd` test harness & AWS S3 adapter; not production Raft) merged on `main`. Regression suite: **985 passed, 6 env-gated live S3 skipped, 0 failures across 54 test files**. CI (`46179277347`) and CodeQL (`46179277297`) passing. `BLK-01` closed; `BLK-02`–`BLK-12` open.  
+**Status:** M0–M13-C.1, **FN-SEC-01** (Cloud KMS/HSM Signing Adapter, mock-verified in CI; live `BLK-03` open), **M13-D Stages 2-B.1, 2-B.2, and 2-B.3** (3-node real-`etcd` test harness & AWS S3 adapter; not production Raft), and **BLK-02** (PostgreSQL-authoritative `RevocationFreshnessWorker` with independent per-process monotonic freshness, fail-closed enforcement, and optional `etcd` watch acceleration; local & CI verified, pending production activation) merged on `main`. Regression suite: **1,003 passed, 6 env-gated live S3 skipped, 0 failures across 55 test files**. CI (`47088324196`, `#45`) and CodeQL (`47088324107`, `#31`) passing. `BLK-01` closed; `BLK-02` implemented & CI-verified (pending production activation); `BLK-03`–`BLK-12` open.  
 **Important:** This is a development-stage, off-chain authorization SDK. It is not a production wallet, hosted authorization API, transaction broadcaster, custody system, or independently audited security product.  
 
 ---
@@ -65,7 +65,7 @@
 
 These are open engineering requirements, not completed features:
 
-1. **Revocation freshness:** the 30-second fail-closed freshness gate still needs a reliable background refresh / synchronization mechanism and integration validation.
+1. **Revocation freshness (`BLK-02`):** **IMPLEMENTED & CI-VERIFIED** (`dc19ab8`, `616d457`). PostgreSQL-authoritative `RevocationFreshnessWorker` with independent per-process monotonic freshness, fail-closed `UNAVAILABLE (14)`, optional `etcd` watch acceleration with PG polling fallback, and migration/rollback tests passing. Production activation remains separate.
 2. ~~**Receipt preimage compatibility:**~~ **RESOLVED & ACCEPTED** by FN-SEC-01 Step 2B. Unified PureEd25519 canonical hashing across Engine and gRPC service.
 3. ~~**Hardware-backed signing:**~~ **RESOLVED & ACCEPTED** by FN-SEC-01 Steps 1–4. AWS KMS and GCP Cloud KMS signing adapters implemented, verified, hardened, and operationalized.
 4. **Air-gapped recovery key ceremony:** backup encryption key generation, offline custody, and physical Safes A/B provisioning are not complete.
@@ -144,7 +144,7 @@ Web3User Permission Lab
 +-- Production readiness [PARTIALLY UNLOCKED]
     +-- Canonical receipt preimage compatibility [RESOLVED — FN-SEC-01 STEP 2B]
     +-- AWS/GCP KMS signer adapter & verification [RESOLVED — FN-SEC-01 STEPS 1-4]
-    +-- Revocation freshness worker [OPEN]
+    +-- Revocation freshness worker (BLK-02) [IMPLEMENTED & CI-VERIFIED — PENDING PROD ACTIVATION]
     +-- Air-gapped backup key ceremony [OPEN]
     +-- PostgreSQL / etcd / SQLite recovery reconciliation [OPEN]
     +-- RPO / RTO restore drills [OPEN]

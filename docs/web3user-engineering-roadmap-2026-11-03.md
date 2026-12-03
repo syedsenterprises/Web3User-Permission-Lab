@@ -1,18 +1,20 @@
 # Web3User Permission Lab — Engineering Status & Roadmap
 
-**Snapshot date:** 29 November 2026 (Repository, Website & Cloudflare Synchronization)  
-**Primary branch:** `main` (`PR #9` merged from `feature/m13-d-stage-2b3-multinode`)  
-**`main` HEAD:** `7f970ef17baa38e7084b8787c22d619634f05849` (following PR #9 merge `22f02e5715d0271ac273f2581e877ba98f01d029`)  
+**Snapshot date:** 03 December 2026 (BLK-02 Implementation & CI Synchronization)  
+**Primary branch:** `main` (`PR #9` merged + `BLK-02` implemented)  
+**`main` HEAD:** `616d4572b4477dc3627c198083f3a2a2a00b7c48` (following `BLK-02` commit `dc19ab85e6ef19d8e5434898f93167ac5fdb1eca`)  
 **Public release tag:** `v0.1.0-rc.1` (historical; not the current `main` head)  
 
 ## Current state
 
-The project is on `main` with milestones M0–M13-C.1, **FN-SEC-01 (Cloud KMS/HSM Signing Adapter — Steps 1–4)**, and **M13-D Stages 2-B.1, 2-B.2, and 2-B.3** merged. `BLK-01` is closed; `BLK-02` through `BLK-12` remain open. Both `https://web3user.tech` and `https://docs.web3user.tech` serve the identical static preview HTML via Cloudflare Worker `super-tree-7537` (informational preview and client-side JavaScript demo only, not a hosted production backend).
+The project is on `main` with milestones M0–M13-C.1, **FN-SEC-01 (Cloud KMS/HSM Signing Adapter — Steps 1–4)**, **M13-D Stages 2-B.1, 2-B.2, and 2-B.3**, and **BLK-02 (Revocation Freshness Worker — local & CI-verified; pending production activation)** merged. `BLK-01` is closed; `BLK-02` is implementation-complete and CI-verified (not yet production-activated); `BLK-03` through `BLK-12` remain open. Both `https://web3user.tech` and `https://docs.web3user.tech` serve the identical static preview HTML via Cloudflare Worker `super-tree-7537` (informational preview and client-side JavaScript demo only, not a hosted production backend).
 
 ### Latest verified evidence
 
-- **Full repository regression suite (`main`):** **54 test files; 985 passed; 6 skipped; 0 failures** in Vitest (where the 6 skipped tests are environment-gated live AWS S3 integration tests in `test/witness/aws-s3-adapter.real.test.ts`).
-- **GitHub Actions CI & CodeQL (`7f970ef`):** CI run `46179277347` (`success`) and CodeQL Advanced run `46179277297` (`success`).
+- **Full repository regression suite (`main` @ `616d457`):** **55 test files passed; 1,003 passed; 6 skipped; 0 failures** in Vitest (where the 6 skipped tests are environment-gated live AWS S3 integration tests in `test/witness/aws-s3-adapter.real.test.ts`); `npx tsc --noEmit`, `npm run build`, and `node scripts/validate-dependency-pins.mjs` exited `0`.
+- **GitHub Actions CI & CodeQL (`616d457`):** CI run `47088324196` (run `#45`, `success`) and CodeQL Advanced run `47088324107` (run `#31`, `success`).
+- **BLK-02 Revocation Freshness Worker (`dc19ab8`, `616d457`):** PostgreSQL-authoritative `RevocationFreshnessWorker` (`src/witness/revocation-worker.ts`, Migration 005) with independent per-process monotonic `hrtime` freshness tracking, cold-start fail-closed enforcement (`UNAVAILABLE (14)`), optional `etcd` watch acceleration with PostgreSQL polling fallback, and guarded rollback verification (`18/18` tests in `test/witness/revocation-worker.test.ts`). Local & CI verified only — production revocation enforcement is not yet activated.
+- **Historical `main` baseline (`7f970ef`, 29 Nov 2026):** 54 test files; 985 passed; 6 skipped; 0 failures; CI `46179277347` & CodeQL `46179277297` (`success`).
 - **Cloud KMS qualification (`FN-SEC-01`):** AWS KMS and GCP Cloud KMS signer adapters are implemented and verified in CI against mock service contracts; live AWS/GCP KMS validation remains open under `BLK-03`.
 - **Stage 2-B.3 qualification:** Merged in PR #9 (`22f02e5`); provides a 3-node real-`etcd` test harness, loopback fault proxy, and AWS S3 adapter (harness and adapter work only—not a production multi-node Raft cluster, which remains open under Stage 3-A / `BLK-08`).
 - **External security audit:** Remains open under `BLK-10`.
@@ -135,7 +137,7 @@ The project is on `main` with milestones M0–M13-C.1, **FN-SEC-01 (Cloud KMS/HS
 | ID | Blocker | Status |
 |---|---|---|
 | `BLK-01` | Uncommitted Stage 2-B.2 / diverged `main` | **Closed** (PR #2 merged on `main` at `b0c6bf5`) |
-| `BLK-02` | Revocation 30s freshness, no background sync | **Open** |
+| `BLK-02` | Revocation 30s freshness, background sync | **Implemented & CI-Verified** (`dc19ab8`, `616d457`; PG-authoritative worker, per-process monotonic freshness, fail-closed, optional etcd watch + PG fallback, migration/rollback tested, 1003/1009 local & CI/CodeQL passing; pending production activation) |
 | `BLK-03` | Live AWS/GCP KMS validation | **Open** |
 | `BLK-04` | Air-gapped backup key ceremony, Safes A/B | **Open** |
 | `BLK-05` | Cross-store DR drills, measured RPO/RTO | **Open** |
