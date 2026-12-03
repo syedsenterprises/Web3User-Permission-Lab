@@ -10,18 +10,22 @@
 </script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Web3User Permission Lab engineering status, roadmap, and architecture: M13-D development on main, 985 passing tests across 54 suites, Cloud KMS/HSM signing adapters, and verifiable transaction governance.">
+<meta name="description" content="Web3User Permission Lab engineering status, roadmap, and architecture: M13-D merged on main, 1,003 passing tests across 55 suites, Cloud KMS/HSM signing adapters (mock-verified in CI). Pre-production preview — no independent security audit yet.">
 <meta name="theme-color" content="#101a2c">
-<title>Web3User Permission Lab &mdash; Enterprise Off-Chain Permission &amp; Authorization Governance</title>
+<title>Web3User Permission Lab &mdash; Off-Chain Permission &amp; Authorization Governance</title>
 <link rel="canonical" href="https://web3user.tech/">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/x-icon" href="/favicon.ico">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Web3User">
-<meta property="og:title" content="Web3User Permission Lab &mdash; Enterprise Off-Chain Permission Governance">
-<meta property="og:description" content="Web3User Permission Lab engineering status, roadmap, and architecture: M13-D development on main, 985 passing tests across 54 suites, Cloud KMS/HSM signing adapters, and verifiable transaction governance.">
+<meta property="og:title" content="Web3User Permission Lab &mdash; Off-Chain Permission Governance">
+<meta property="og:description" content="Web3User Permission Lab engineering status, roadmap, and architecture: M13-D merged on main, 1,003 passing tests across 55 suites, Cloud KMS/HSM signing adapters (mock-verified in CI). Pre-production preview — no independent security audit yet.">
 <meta property="og:url" content="https://web3user.tech/">
-<meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="Web3User Permission Lab &mdash; Enterprise Off-Chain Permission Governance">
-<meta name="twitter:description" content="Web3User Permission Lab engineering status, roadmap, and architecture: M13-D development on main, 985 passing tests across 54 suites, Cloud KMS/HSM signing adapters, and verifiable transaction governance.">
+<meta property="og:image" content="https://web3user.tech/og-card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Web3User Permission Lab &mdash; Off-Chain Permission Governance">
+<meta name="twitter:description" content="Web3User Permission Lab engineering status, roadmap, and architecture: M13-D merged on main, 1,003 passing tests across 55 suites, Cloud KMS/HSM signing adapters (mock-verified in CI). Pre-production preview — no independent security audit yet.">
+<meta name="twitter:image" content="https://web3user.tech/og-card.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -32,7 +36,8 @@
       "name": "Web3User Permission Lab",
       "operatingSystem": "Cross-platform (Node.js >= 22.13.0)",
       "applicationCategory": "SecurityApplication",
-      "description": "Enterprise off-chain transaction authorization SDK for Node.js featuring persistent authorization governance, cumulative budgets, hardware-backed Cloud KMS signers, and monotonic witness infrastructure.",
+      "description": "Off-chain transaction authorization SDK for Node.js (pre-production development preview; no independent security audit completed) featuring persistent authorization governance, cumulative budgets, hardware-backed Cloud KMS signers, and monotonic witness infrastructure.",
+      "softwareVersion": "main 616d457",
       "url": "https://web3user.tech/",
       "author": {
         "@type": "Person",
@@ -49,7 +54,7 @@
       "@id": "https://web3user.tech/#website",
       "url": "https://web3user.tech/",
       "name": "Web3User",
-      "description": "Enterprise Web3 transaction authorization and permission governance SDK."
+      "description": "Web3 transaction authorization and permission governance SDK (pre-production development preview)."
     }
   ]
 }
@@ -137,7 +142,7 @@ footer a{white-space:nowrap}
 <section>
   <div class="checkpoint-box">
     <div class="checkpoint-header">
-      <div class="checkpoint-title">Current Engineering Snapshot &mdash; Milestone 13-D, FN-SEC-01 &amp; BLK-02</div>
+      <h2 class="checkpoint-title">Current Engineering Snapshot &mdash; Milestone 13-D, FN-SEC-01 &amp; BLK-02</h2>
       <span class="checkpoint-tag">main branch &middot; 1,003 active tests passing</span>
     </div>
     <div class="checkpoint-grid">
@@ -150,6 +155,11 @@ footer a{white-space:nowrap}
         <div class="stat-label">Regression Verification</div>
         <div class="stat-val" style="color:var(--green);">1,003 passed &middot; 55 test files</div>
         <div style="font-size:0.8rem;color:var(--muted);margin-top:2px;">0 failures &middot; 6 env-gated live S3 tests skipped</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Production Readiness</div>
+        <div class="stat-val" style="color:var(--gold);">21% &middot; 2.5 of 12 gates</div>
+        <div style="font-size:0.8rem;color:var(--muted);margin-top:2px;">BLK-01 closed; BLK-02 implemented &amp; CI-verified, pending activation; BLK-03&ndash;BLK-12 open</div>
       </div>
       <div class="stat-item">
         <div class="stat-label">Hardware-Backed Signing</div>
@@ -170,7 +180,7 @@ footer a{white-space:nowrap}
   <div class="grid">
     <article class="card">
       <h3>Hardware-Backed Cloud KMS/HSM Signing</h3>
-      <p>Production signer adapters for AWS KMS and GCP Cloud KMS, with DER-to-raw RFC 8410 Ed25519 normalization, algorithm contract enforcement and factory resolution.</p>
+      <p>Cloud KMS signer adapters for AWS KMS and GCP Cloud KMS (mock-verified in CI; live cloud validation open under BLK-03), with DER-to-raw RFC 8410 Ed25519 normalization, algorithm contract enforcement and factory resolution.</p>
     </article>
     <article class="card">
       <h3>Deterministic Consensus State Reducer</h3>
@@ -240,7 +250,7 @@ footer a{white-space:nowrap}
     </div>
     <div class="milestone">
       <div class="id">FN-SEC-01</div>
-      <div><strong>Hardware-Backed Signing Adapters (AWS KMS &amp; GCP Cloud KMS)</strong><p>Production AWS KMS and GCP Cloud KMS signer adapters, RFC 8410 DER signature normalization, mock contract tests, and SignerFactory.</p></div>
+      <div><strong>Hardware-Backed Signing Adapters (AWS KMS &amp; GCP Cloud KMS)</strong><p>AWS KMS and GCP Cloud KMS signer adapters (mock-verified in CI), RFC 8410 DER signature normalization, mock contract tests, and SignerFactory.</p></div>
       <span class="status">Accepted</span>
     </div>
     <div class="milestone">
@@ -474,7 +484,7 @@ footer a{white-space:nowrap}
   <ul class="docs-list">
     <li><a href="assets/web3user-engineering-roadmap-2026-11-29.pdf" target="_blank" rel="noopener noreferrer"><strong>Engineering status &amp; roadmap (PDF)</strong></a> &mdash; <strong>CURRENT</strong> (03 December 2026)</li>
     <li><a href="assets/web3user-project-mindmap-2026-11-29.pdf" target="_blank" rel="noopener noreferrer"><strong>System mindmap &amp; architectural tree (PDF)</strong></a> &mdash; <strong>CURRENT</strong> (03 December 2026)</li>
-    <li><a href="assets/web3user-whitepaper-2026-11-29.pdf" target="_blank" rel="noopener noreferrer"><strong>Technical white paper (PDF)</strong></a> &mdash; <strong>CURRENT</strong> (29 November 2026)</li>
+    <li><a href="assets/web3user-whitepaper-2026-11-29.pdf" target="_blank" rel="noopener noreferrer">Technical white paper (PDF)</a> &mdash; <em>29 November 2026 snapshot — superseded on BLK-02 and test count; see the engineering roadmap above for current status</em></li>
     <li><a href="assets/web3user-engineering-roadmap-2026-11-03.pdf" target="_blank" rel="noopener noreferrer">Engineering status &amp; roadmap (PDF)</a> &mdash; <em>HISTORICAL / ARCHIVED</em> (03 November 2026)</li>
     <li><a href="assets/web3user-project-mindmap-2026-11-03.pdf" target="_blank" rel="noopener noreferrer">System mindmap &amp; architectural tree (PDF)</a> &mdash; <em>HISTORICAL / ARCHIVED</em> (03 November 2026)</li>
     <li><a href="assets/web3user-whitepaper-v0.3.0.pdf" target="_blank" rel="noopener noreferrer">Technical white paper &mdash; v0.3.0 (PDF)</a> &mdash; <em>HISTORICAL / ARCHIVED</em> (Milestone 6.4, 23 October 2026)</li>
