@@ -7,5 +7,11 @@
   "assets": {
     "directory": "website-preview"
   },
+  "routes": [
+    {
+      "pattern": "www.web3user.tech",
+      "custom_domain": true
+    }
+  ],
   "previews": {}
 }
