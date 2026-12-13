@@ -9,7 +9,11 @@
   },
   "routes": [
     {
-      "pattern": "www.web3user.tech",
+      "pattern": "web3user.tech",
+      "custom_domain": true
+    },
+    {
+      "pattern": "docs.web3user.tech",
       "custom_domain": true
     }
   ],
