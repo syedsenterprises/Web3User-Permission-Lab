@@ -21,7 +21,7 @@ import {
   KmsKeyValidationError,
   computeKeyFingerprint,
 } from "./cloud-kms-signer.js";
-import { AwsKmsWitnessSigner } from "./aws-kms-signer.js";
+import { AwsKmsWitnessSigner, resolveAwsFipsEndpointSetting } from "./aws-kms-signer.js";
 import { GcpKmsWitnessSigner } from "./gcp-kms-signer.js";
 
 // ============================================================================
@@ -180,7 +180,9 @@ export function loadWitnessSignerConfigFromEnv(
       throw new KmsConfigurationError("Missing required environment variable: WITNESS_AWS_REGION for AWS provider");
     }
 
-    const useFipsEndpoint = parseBooleanEnv(env.WITNESS_AWS_USE_FIPS);
+    const isProduction = env.NODE_ENV === "production" || process.env.NODE_ENV === "production";
+    const parsedUseFips = parseBooleanEnv(env.WITNESS_AWS_USE_FIPS);
+    const useFipsEndpoint = resolveAwsFipsEndpointSetting(parsedUseFips, isProduction);
 
     // Optional credentials parsing
     let credentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | undefined;
@@ -229,11 +231,20 @@ export function loadWitnessSignerConfigFromEnv(
       );
     }
 
+    const allowSoftwareInSandbox = env.WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX === "true";
+    const isProduction = env.NODE_ENV === "production" || process.env.NODE_ENV === "production";
+    if (isProduction && allowSoftwareInSandbox) {
+      throw new KmsConfigurationError(
+        "SECURITY_VIOLATION: WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX cannot be enabled in production mode; GCP HSM protection is mandatory",
+      );
+    }
+
     return {
       provider: "gcp",
       witnessId,
       expectedKeyFingerprint,
       keyVersionName,
+      allowSoftwareInSandbox,
       totalTimeoutMs,
       maxRetries,
     };

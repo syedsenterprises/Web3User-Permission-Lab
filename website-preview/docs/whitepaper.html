@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web3User Technical Whitepaper — Off-Chain Auth</title>
+<meta name="description" content="Web3User Permission Lab technical whitepaper: deterministic policy evaluation, Ed25519 V3 authorization binding, replay protection, and witness architecture.">
+<link rel="canonical" href="https://web3user.tech/docs/whitepaper.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Web3User Technical Whitepaper — Off-Chain Auth">
+<meta property="og:description" content="Deterministic policy evaluation, Ed25519 V3 authorization binding, replay protection, and witness architecture.">
+<meta property="og:url" content="https://web3user.tech/docs/whitepaper.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Web3User Permission Lab Technical Whitepaper",
+  "description": "Deterministic off-chain transaction authorization, canonical policy binding, single-use replay protection, and monotonic witness architecture.",
+  "url": "https://web3user.tech/docs/whitepaper.html",
+  "author": {
+    "@type": "Person",
+    "name": "Syed Shahed",
+    "affiliation": { "@type": "Organization", "name": "Syed's Enterprises", "url": "https://syedsenterprises.org/" }
+  },
+  "publisher": { "@type": "Organization", "name": "Web3User", "url": "https://web3user.tech/" }
+}
+</script>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#111d30;--line:#263752;--text:#eef4ff;--muted:#a7b6cc;--cyan:#71e2d0;--blue:#89b4ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.7 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+a{color:var(--cyan)}.wrap{width:min(920px,calc(100% - 36px));margin:auto;padding:28px 0 64px}
+nav{display:flex;flex-wrap:wrap;gap:16px;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:32px;font-size:.95rem}
+h1{font-size:clamp(1.9rem,4vw,2.8rem);line-height:1.15;margin:0 0 14px}h2{margin:34px 0 10px;font-size:1.45rem;color:#fff}
+p,li{color:var(--muted)}code{color:var(--cyan);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:20px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a href="/">Home</a>
+    <a href="/docs/whitepaper.html">Whitepaper</a>
+    <a href="/docs/roadmap.html">Roadmap</a>
+    <a href="/docs/architecture.html">Architecture</a>
+    <a href="https://blog.web3user.tech/" target="_blank" rel="noopener noreferrer">Engineering Blog</a>
+  </nav>
+  <main>
+    <h1>Web3User Permission Lab Technical Whitepaper</h1>
+    <p><strong>Scope:</strong> Deterministic off-chain transaction authorization SDK for Node.js (&ge; 22.13.0) supporting ERC-20 <code>transfer(address,uint256)</code> (selector <code>0xa9059cbb</code>).</p>
+    <div class="box">
+      <strong>Architectural Notice:</strong> Web3User is a development-stage off-chain authorization engine. It does not custody private keys, broadcast on-chain transactions, or replace hardware wallets.
+    </div>
+    <h2>1. Decision Model &amp; Calldata Binding</h2>
+    <p>Every candidate transaction is evaluated deterministically to <code>ALLOW</code>, <code>DENY</code>, or <code>UNKNOWN</code>. The evaluator validates exact 68-byte ERC-20 calldata layout, target contract address, destination recipient, per-transaction ceiling, and cumulative UTC hourly/daily budget windows.</p>
+    <h2>2. Ed25519 V3 Authorization &amp; Replay Protection</h2>
+    <p>Authorized decisions are bound via canonical length-prefixed digests and signed with PureEd25519 (supporting local <code>node:crypto</code> in development and AWS KMS / GCP Cloud KMS in production-hardened mode). Single-use authorization consumption in SQLite WAL mode prevents double-spend and multi-process replay attacks.</p>
+    <h2>3. Monotonic Witness &amp; Revocation Freshness</h2>
+    <p>To prevent rollback or stale-policy execution across restarts, Web3User pairs local SQLite persistence with a PostgreSQL-authoritative durable witness over gRPC mTLS, monotonic epoch tracking, and a fail-closed 30-second revocation freshness worker (<code>BLK-02</code>).</p>
+    <h2>4. Full PDF &amp; Related Resources</h2>
+    <ul>
+      <li><a href="/assets/web3user-whitepaper-2026-11-29.pdf" target="_blank" rel="noopener noreferrer">Download Technical Whitepaper (PDF)</a></li>
+      <li><a href="/docs/architecture.html">System Architecture &amp; Subsystem Inventory</a></li>
+      <li><a href="/docs/roadmap.html">Engineering Roadmap &amp; Production Blockers</a></li>
+    </ul>
+  </main>
+</div>
+</body>
+</html>

@@ -52,7 +52,7 @@ However, **production readiness is blocked** because **10 production blockers (`
 |---|---|---|---|
 | `BLK-01` | Uncommitted Stage 2-B.2 / diverged `main` | **Closed** | Stage 2-B.2 merged on `main` (PR #2, `b0c6bf5`); Stage 2-B.3 harness merged in PR #9 (`22f02e5`). |
 | `BLK-02` | Revocation 30s freshness worker | **Implemented & CI-Verified (Pending Production Activation)** | Implemented in `dc19ab8` & `616d457` (`src/witness/revocation-worker.ts`, `auth.ts`, `grpc-server.ts`, Migration 005); `18/18` tests in `revocation-worker.test.ts`; CI `#45` & CodeQL `#31` passing. Production enforcement is not yet activated. |
-| `BLK-03` | Live AWS/GCP KMS validation | **Open** | Signer adapters (`aws-kms-signer.ts`, `gcp-kms-signer.ts`) tested offline/mocked only (`docs/OPERATIONS.md` §6.5); live cloud KMS API calls & IAM revocation latency unverified. |
+| `BLK-03` | Live AWS/GCP KMS validation | **Stages 1–4 Complete & Audited (Stage 5 Open)** | Offline hardening, tests (`1,006` passed, `8` skipped across `56` files), `docs/OPERATIONS.md` sync, and opt-in `test/witness/cloud-kms-live.real.test.ts` harness completed and audited (0 Critical/High; 2 Low deferred). **Stage 5 remains open**: live AWS/GCP KMS compatibility and HSM behavior remain unverified. |
 | `BLK-04` | Air-gapped backup key ceremony | **Open** | Offline key generation, custody protocol, and physical Safes A/B provisioning incomplete. |
 | `BLK-05` | Cross-store DR & RPO/RTO drills | **Open** | No measured, repeatable restore drills coordinating PostgreSQL, `etcd`, and SQLite; numeric RPO/RTO unproven. |
 | `BLK-06` | PostgreSQL TLS, HA, PITR, least privilege | **Open** | Single-host PostgreSQL remains live authority / SPOF; production TLS, HA failover, PITR alignment, and staging `web3user_app` / `web3user_migrator` deployment unverified. |
@@ -153,6 +153,17 @@ The November 25, 2026 baseline ([docs/WEB3USER-FULL-PRODUCTION-PROGRESS.md](docs
 ## 12. Limitations & Unverified Items
 
 - **Live Cloud Providers:** Live AWS KMS, GCP Cloud KMS, AWS S3 (`6` skipped tests), and GCP GCS APIs have not been executed in this environment.
+- **BLK-03 Stages 1–4 Independent Audit Record (2026-12-04):**
+  - **Scope & Evidence Limitation:** Read-only static inspection against `4c0f58803418a17c822535f66cde96a083ece4b1`; no tests or cloud operations were executed during the audit. Live AWS/GCP compatibility and HSM behavior remain unverified until Stage 5.
+  - **Audit Findings:**
+    1. No Critical or High vulnerabilities identified.
+    2. GCP production HSM enforcement: **Compliant**.
+    3. Sandbox `SOFTWARE` opt-in (`WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX=true`): **Compliant**.
+    4. AWS/GCP initialization timeout handling: **Compliant by static inspection**.
+    5. Provider error sanitization: **Compliant by static inspection**.
+    6. Documentation and implementation consistency: **Compliant**.
+    7. **Low (Deferred Follow-Up):** Shared AWS/GCP live-test confirmation (`WITNESS_KMS_SANDBOX_CONFIRM`) and fingerprint (`WITNESS_EXPECTED_KEY_FINGERPRINT`) variables in `test/witness/cloud-kms-live.real.test.ts`.
+    8. **Low (Deferred Follow-Up):** Missing offline negative-branch unit tests for `assertSandboxGuardrails()` in `test/witness/cloud-kms-live.real.test.ts`.
 - **Live `etcd` Watch in `BLK-02` Tests:** `revocation-worker.test.ts` verified `etcd` watch acceleration and recovery using a mocked `EtcdClientAdapter` (live `etcd v3.5.18` is exercised separately in `real-etcd-process.real.test.ts` and `real-etcd-cluster.real.test.ts`).
 - **Live gRPC Client `UNAVAILABLE (14)` E2E:** `RemoteDurableWitnessClient.mapGrpcError()` handling of `UNAVAILABLE (14)` with `retryAfterMs` is verified by unit test and code inspection rather than a live expired-server mTLS E2E call.
 - **Production Telemetry:** Zero production traffic, RPO/RTO timings, or 24-hour Prometheus baselines exist as of the evidence cutoff.

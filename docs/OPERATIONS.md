@@ -2,13 +2,21 @@
 
 ## 1. Scope and Architectural Boundaries
 
-Web3User Permission Lab is a development-stage off-chain transaction authorization and policy governance engine. It utilizes an embedded SQLite database in Write-Ahead Logging (WAL) mode for persistent single-use replay protection, policy revision tracking, cryptographic key registry, and stateful cumulative spending budget enforcement.
+Web3User Permission Lab consists of two distinct persistence and operational architectures. Operators **must** apply the correct backup, concurrency, and recovery procedures to each subsystem:
 
-### 1.1 Local Block Storage Requirement (No Network Filesystems)
+| Subsystem | Persistence & State | Concurrency / Topology | Applicable Backup & Recovery Procedures |
+|---|---|---|---|
+| **Core SDK (`Web3UserEngine`)** | Embedded SQLite in WAL mode (`.sqlite`, `.sqlite-wal`, `.sqlite-shm`) | **Single-host only** (local block storage; `BEGIN IMMEDIATE`) | §2.1–§2.2 (SQLite WAL checkpoint / cold backup / `VACUUM INTO`), §3–§5 |
+| **Witness Service (`src/witness/daemon.ts`)** | **PostgreSQL 16** (authoritative durable state, epochs, outbox, revocation) + optional **`etcd` v3.5.18** (Raft coordination/watch) + **Snapshot Object Storage** (POSIX / S3 / GCS) + **Cloud KMS** (AWS / GCP) | Multi-process / containerized gRPC mTLS service (single-node verified; multi-node HA **NOT YET VERIFIED**) | §2.3–§2.5, §4.2, §6, §7 |
+
+> [!NOTE]
+> The single-host block-storage restriction in §1.1–§1.2 applies strictly to the **Core SDK's embedded SQLite store**, **not** to the PostgreSQL-backed Witness service architecture.
+
+### 1.1 Core SDK: Local Block Storage Requirement (No Network Filesystems)
 - **Local Storage Only**: The SQLite database (`.sqlite`, `.sqlite-wal`, `.sqlite-shm`) must reside on directly attached, high-performance local block storage (such as NVMe SSDs or dedicated cloud block storage like AWS EBS or GCP Persistent Disk mounted locally with standard journaling filesystems like ext4, XFS, or NTFS).
 - **Network Filesystems Strictly Prohibited**: Network-mounted filesystems—including **NFS, SMB/CIFS, AWS EFS, Azure Files, and GlusterFS**—are strictly unsupported. Network storage protocols frequently implement non-compliant or high-latency POSIX advisory byte-range file locking and lack coherent shared memory across nodes, creating severe hazards of database corruption, deadlock, and silent lost updates under multi-process concurrency.
 
-### 1.2 Single-Host Operational Boundary (No Multi-Host Clustering)
+### 1.2 Core SDK: Single-Host Operational Boundary (No Multi-Host Clustering)
 - **Single-Host Concurrency**: Concurrency governance, write transaction serialization (`BEGIN IMMEDIATE;`), and contention retry backoff are designed exclusively for multiple worker processes running on the **same operating system host** sharing a common local database file.
 - **No Multi-Host Clustering**: Web3User does **not** implement distributed consensus (such as Raft or Paxos) across independent network nodes. Deploying multiple hosts where each host connects to an independent local SQLite database creates disjoint replay state: an authorization consumed on Host A cannot be tracked by Host B, permitting duplicate transaction approvals.
 - **Relayer Routing**: When scaling relayers across multiple worker hosts, architecture designs must ensure that requests for a given authorization identity or policy are pinned to a single authoritative engine instance, or rely on downstream on-chain nonces for network-wide deduplication.
@@ -17,9 +25,7 @@ Web3User Permission Lab is a development-stage off-chain transaction authorizati
 
 ## 2. Backup Consistency & Snapshot Procedures
 
-SQLite Write-Ahead Logging (WAL) mode alters how transactions are committed to disk. Committed transactions write pages to the `-wal` file; the primary `.sqlite` file is updated only during WAL checkpoints.
-
-### 2.1 The Inconsistent Backup Hazard
+### 2.1 Core SDK (SQLite): The Inconsistent Backup Hazard
 Taking a cold copy of `web3user.sqlite` while worker processes are actively writing or without flushing WAL frames will result in an inconsistent or incomplete backup:
 - Transactions committed in the `-wal` file may be omitted from the backup copy.
 - Copying `.sqlite` and `.sqlite-wal` at different instants while concurrent writes occur can create mismatched log frames, causing database corruption (`SQLITE_CORRUPT`) upon restore.
@@ -30,24 +36,53 @@ Taking a cold copy of `web3user.sqlite` while worker processes are actively writ
 1. Invoke the engine's storage checkpoint API in `TRUNCATE` mode during a low-traffic maintenance window:
    ```typescript
    const result = engine.storage.checkpoint("TRUNCATE");
-   if (result.busy) {
-     console.warn("Checkpoint encountered active readers; frames remain in WAL.");
+   if (result.busy || result.logFrames !== 0 || result.checkpointedFrames !== 0) {
+     throw new Error(
+       `Checkpoint incomplete (busy=${result.busy}, logFrames=${result.logFrames}, checkpointedFrames=${result.checkpointedFrames}); do not copy primary .sqlite file.`
+     );
    }
    ```
-2. Verify that all log frames were checkpointed (`logFrames === 0` and `checkpointedFrames === 0`).
-3. Safely capture the primary `.sqlite` file.
+2. **Safety Requirement:** A `busy` checkpoint does **not** establish that the `-wal` file is empty. Operators **must not** copy only the primary `.sqlite` file while uncheckpointed WAL frames remain. If `result.busy` is `true` or `logFrames !== 0`, stop, wait for active readers/writers to clear and retry `checkpoint("TRUNCATE")`, or use Procedure B or Procedure C.
+3. Only after verifying `result.busy === false`, `result.logFrames === 0`, and `result.checkpointedFrames === 0`, capture the primary `.sqlite` file.
 
 #### Procedure B: Clean Cold Backup (Process Stopped)
 1. Gracefully terminate all worker processes accessing the database (`engine.close()`).
 2. Verify that SQLite automatically merged and removed the `-wal` and `-shm` files.
 3. Archive the `.sqlite` file using filesystem snapshot tools.
 
-#### Procedure C: SQLite Online Backup API / VACUUM INTO
-Utilize SQLite's atomic online backup mechanism or SQL command:
+#### Procedure C: SQLite Online Backup API / `VACUUM INTO`
+Utilize SQLite's `VACUUM INTO` SQL command:
 ```sql
 VACUUM INTO '/path/to/backup/web3user-backup.sqlite';
 ```
-This guarantees a fully consistent, single-file snapshot without interrupting live readers or writers.
+This produces a consistent, single-file snapshot of the database. **Concurrency Limitation:** `VACUUM INTO` is subject to SQLite locking and transaction semantics—concurrent write transactions can cause it to block or fail with `SQLITE_BUSY` depending on `busy_timeout`. Run it during a low-write window or handle retries cleanly.
+
+### 2.3 Witness Snapshot & Compaction Operations (`BLK-07`, `BLK-12`)
+- **`STAGED` Duplicate-Index Behavior (`F-STEP5-02`):** `SnapshotManager.createAndPublishSnapshot()` enforces `(cluster_id, epoch_id, snapshot_index)` uniqueness. If a worker crashes after inserting a `STAGED` row and a retry targets the exact same index before cleanup, PostgreSQL rejects the insert deterministically with `witness_snapshots_pkey` (`23505`). Subsequent indices succeed normally, and `cleanupSnapshots()` purges expired `STAGED` rows once `cleanupGracePeriodSeconds` (default `3600s`) elapses.
+- **Cleanup Eligibility vs. Execution (`F-STEP5-04`):** `cleanupSnapshots()` transitions eligible rows (`DELETING`, expired `STAGED`, or superseded `COMMITTED` rows beyond `retainCount` and not referenced by `witness_raft_state.last_snapshot_hash`) to `DELETING` before calling `storage.delete()`. Non-`ENOENT` storage deletion failures propagate and leave the row in `DELETING` so subsequent cleanup runs retry idempotently. Operators can inspect stuck/pending rows directly:
+  ```sql
+  SELECT snapshot_id, cluster_id, epoch_id, snapshot_index, status, created_at_seconds
+  FROM witness_snapshots
+  WHERE status IN ('STAGED', 'DELETING')
+  ORDER BY created_at_seconds ASC;
+  ```
+- **Cleanup Grace Period vs. Compaction Cycle (`F-STEP6-01`):** `cleanupSnapshots()` does not acquire the `etcd` compaction advisory lock; safety relies on `witness_raft_state.last_snapshot_hash` protection, `INV-COMP-01`, and the `STAGED`/`COMMITTED` grace period. Operators must keep `cleanupGracePeriodSeconds` (`3600s` default) greater than or equal to the maximum compaction cycle duration.
+- **`compactedRevision` Restart Reconciliation (`F-STEP6-02`):** `Etcd3CompactionClient.getStatus()` queries `maintenance.status()` and leaves `compactedRevision` undefined, so `CompactionCoordinator.currentCompactedRevision` starts `null` after process restart until either a compaction succeeds or `etcd` returns `ALREADY_COMPACTED` and reconciles `lastSuccessfulCompactionRevision` idempotently.
+- **Snapshot Integrity & Symlink Containment (`F-STEP5-01`, `F-STEP5-03`):** `verifyAndDeserializeSnapshot()` validates `epochState` (`"INITIAL" | "ACTIVE" | "QUARANTINED" | "TERMINATED"`), `Number.isSafeInteger(epochHeight) && epochHeight >= 0`, `byteSize`, `snapshotHash`, and canonical `integrityHash`. `loadAndVerifyStrict()` rejects non-`COMMITTED` rows (`SNAPSHOT_NOT_COMMITTED`). `PosixSnapshotStorageBackend.resolveSafePath()` enforces lexical and `fs.realpathSync()` symlink containment inside `rootDir` (`PATH_TRAVERSAL_REJECTED`).
+- **Cloud Object Storage (`BLK-07`):** `S3SnapshotStorageBackend` (`AwsS3ObjectStorageAdapter`) and `GcsSnapshotStorageBackend` pass mocked/in-memory tests (**VERIFIED LOCALLY**); live AWS S3 (`test/witness/aws-s3-adapter.real.test.ts`, 6 skipped tests) and live GCP GCS bucket execution remain **NOT YET VERIFIED** (**PRODUCTION BLOCKER**).
+
+### 2.4 PostgreSQL Witness Operations (`BLK-06`)
+- **Physical Backup & WAL PITR:** Physical `pg_basebackup` + WAL PITR restore passed on local PostgreSQL 16.15 (**VERIFIED LOCALLY**, Stage 5I.49B). Automated off-host scheduled backups and production PITR pipelines are **NOT YET VERIFIED** (**PRODUCTION BLOCKER**).
+- **Database Outage & Readiness Behavior:** Witness `/readyz` executes a bounded database health check (`WITNESS_HEALTH_CHECK_TIMEOUT_MS`, default `1500ms`) and returns HTTP `503` (`databaseAvailable: false`) during PostgreSQL outages while `/healthz` remains HTTP `200` (**VERIFIED LOCALLY** in Docker Compose Stage 5I.62/5I.67 and `kubeadm` Kubernetes Stage 5I.66).
+- **Role Separation & TLS:**
+  - *Migration / Schema Grants:* `003_d3_consensus_state.sql` includes conditional grants (`IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'web3user_app')`), while `schema.sql` and `005_blk02_revocation_registry.sql` document `web3user_app` grants in comments; the `web3user_app` and `web3user_migrator` roles themselves are **externalized** and are not created by migrations (**DOCUMENTED REQUIREMENT**).
+  - *Runtime Credentials:* `src/witness/daemon.ts` connects using the explicit `DATABASE_URL` (or `PG*`) credentials provided at runtime.
+  - *Deployed Enforcement:* Least-privilege `web3user_app` / `web3user_migrator` enforcement in a deployed environment, enforced PostgreSQL TLS (`sslmode=verify-full`), and multi-AZ HA failover remain **NOT YET VERIFIED** (**PRODUCTION BLOCKER**).
+
+### 2.5 `etcd` Coordination, Revocation & Compaction Operations (`BLK-02`, `BLK-08`, `BLK-09`)
+- **Revocation Freshness (`BLK-02`):** `RevocationFreshnessWorker` (`src/witness/revocation-worker.ts`) uses PostgreSQL `REPEATABLE READ READ ONLY` polling (5s fallback) as the authoritative source, optionally accelerated by `etcd` watch with epoch-fenced reattachment (**VERIFIED LOCALLY**; production enforcement **NOT YET VERIFIED**).
+- **Compaction Safety Gate (`BLK-09`):** `CompactionCoordinator` (`src/witness/compaction-coordinator.ts`) hard-blocks `automaticCompactionEnabled: true` unless `operationalBaselineVerified: true` is explicitly set after a 24-hour Prometheus revision-rate baseline (**VERIFIED LOCALLY**; 24-hour baseline **NOT YET VERIFIED** — **PRODUCTION BLOCKER**).
+- **Multi-Node Raft Limitations (`BLK-08`):** A local 3-node `etcd v3.5.18` test harness passes (**VERIFIED LOCALLY**), but production multi-node `etcd` HA, leader failover during live `kv.compact()`, and network partition healing remain **NOT YET VERIFIED** (**PRODUCTION BLOCKER**).
 
 ---
 
@@ -87,7 +122,9 @@ Restoring an earlier database snapshot rewinds persistent state. Because Web3Use
 
 ## 4. Safe Disaster Recovery Runbook
 
-When a disaster recovery event requires restoring a database from backup, operators **MUST** follow this sequence to prevent authorization replay and budget overruns:
+### 4.1 Core SDK (SQLite) Safe Recovery Procedure (Single-Host)
+
+When a disaster recovery event requires restoring a Core SDK SQLite database from backup, operators **MUST** follow this sequence to prevent authorization replay and budget overruns:
 
 ```mermaid
 flowchart TD
@@ -99,17 +136,16 @@ flowchart TD
     F --> G[Step 5: Register Fresh Issuer Key & Resume Traffic]
 ```
 
-### Step 1: Emergency Key Revocation / Rotation
-1. Immediately upon opening the restored database (before enabling public ingestion), revoke all issuer keys that were active during the gap between the backup timestamp and the current time:
+### Step 1: Emergency Key Revocation / Rotation *(Supported SDK API — Controlled Incident Procedure)*
+1. Immediately upon opening the restored database (before enabling public ingestion), revoke all issuer keys that were active during the gap between the backup timestamp and the current time using the supported SDK API:
    ```typescript
    engine.keys.revoke("active-issuer-key-id");
    ```
-2. **Security Guarantee**: Because `consumeSignedTransactionAuthorizationV3` strictly checks `keyRow.status !== 'revoked'`, revoking the issuer key permanently invalidates **all** authorizations signed by that key. Any restored `issued` authorization presented by an attacker will immediately fail closed with:
-   `"Issuer key has been revoked."`
+2. **Security Guarantee:** Because `consumeSignedTransactionAuthorizationV3` strictly checks `keyRow.status !== 'revoked'`, revoking the issuer key permanently invalidates **all** authorizations signed by that key. Any restored `issued` authorization presented by an attacker will immediately fail closed with `"Issuer key has been revoked."`.
 
 ### Step 2: Enforce Authorization TTL Drain Period
 1. Maintain authorization endpoints in maintenance mode for at least the maximum configured authorization TTL (default: 300 seconds / 5 minutes).
-2. **Security Guarantee**: All unexpired authorizations issued prior to the incident will naturally cross their signed `expiresAtSeconds` threshold. Once expired, consumption is permanently rejected regardless of database state.
+2. **Security Guarantee:** All unexpired authorizations issued prior to the incident will naturally cross their signed `expiresAtSeconds` threshold. Once expired, consumption is permanently rejected regardless of database state.
 
 ### Step 3: Verify Host Clock NTP Synchronization
 1. Verify that the host operating system is actively synchronized via NTP:
@@ -118,18 +154,43 @@ flowchart TD
    ```
 2. Ensure clock offset is within acceptable bounds (< 100ms) before restarting application workers.
 
-### Step 4: Reconcile On-Chain Broadcast Receipts
-1. Query downstream Ethereum RPC nodes or block explorer APIs for transactions broadcast by relayers during the incident window.
-2. Identify which authorizations were executed on-chain.
-3. In the restored database, manually mark those authorization IDs as consumed or adjust the policy budget accumulator spend to reflect real on-chain expenditures.
+### Step 4: Reconcile On-Chain Broadcast Receipts *(Independent Evidence Required)*
+1. Query downstream Ethereum RPC nodes or block explorer APIs for transactions broadcast by relayers during the incident window and retain independent reconciliation evidence before considering traffic resumption.
+2. Identify which authorizations were executed on-chain and compute real on-chain expenditures.
+3. **Budget-Reconciliation Hard-Stop Condition:** Reconciling on-chain broadcast receipts does **not** automatically restore or reconcile SDK cumulative budget accumulators, and on-chain receipt reconciliation alone is **insufficient evidence** that budget state is safe. Do **not** resume traffic merely because issuer-key revocation/rotation or on-chain receipt reconciliation has completed.
+4. **Prohibition on Ad-Hoc Manual DB Edits:** The Core SDK does **not** expose a supported API for retroactively mutating consumed authorization rows or historical cumulative budget accumulators after a restore. Manual database edits remain **prohibited** as an ad-hoc recovery technique. Manual intervention is permissible **only** under an explicit, exceptional change-control process using a separately reviewed and tested recovery script.
+5. **Fail-Closed Halt:** If budget state cannot be reconciled through a reviewed, tested, supported recovery mechanism (or if no approved recovery mechanism exists for the affected budget state), **traffic must remain halted** until a safe recovery path is established.
 
-### Step 5: Register Fresh Issuer Key & Resume Traffic
-1. Generate and register a brand new active Ed25519 issuer keypair:
+### Step 5: Generate & Register Fresh Issuer Key, Then Resume Traffic *(Supported SDK APIs — Controlled Incident Procedure)*
+1. Only after Steps 1–4—including the Step 4 budget-reconciliation hard-stop—are verified complete, generate key material via `engine.keys.generate()` and separately persist/activate it via `engine.keys.register(...)`:
+   - `engine.keys.generate()` generates an in-memory Ed25519 `{ publicKey, privateKey }` keypair **only**; it does **not** assign a `keyId`, persist to SQLite, register with the key store, or activate the key for signing.
+   - `engine.keys.register(metadata)` persists the public key and activates it (`status: "active"`) in the key store (`this.store.getKeyStore().registerKey(metadata)`).
    ```typescript
-   const { keyId, privateKey } = engine.keys.generate();
-   // Register key with validFromSeconds = currentNowSeconds
+   const { publicKey, privateKey } = engine.keys.generate();
+   engine.keys.register({
+     keyId: "recovery-issuer-key-id",
+     publicKey,
+     status: "active",
+     validFromSeconds: currentNowSeconds,
+     expiresAtSeconds: currentNowSeconds + 86_400, // or policy-appropriate window
+   });
+   // Pass { keyId: "recovery-issuer-key-id", privateKey } as `signer` to `engine.issue(...)`.
    ```
-2. Re-enable relayer traffic.
+2. Re-enable relayer traffic only after all preceding recovery gates are satisfied.
+
+### 4.2 Cross-Store Witness Disaster Recovery Framework (`BLK-05`)
+
+> [!WARNING]
+> **Status: NOT YET VALIDATED END-TO-END (`PRODUCTION BLOCKER`).**
+> Independently restoring SQLite, PostgreSQL, `etcd`, and snapshot object storage does **not** guarantee a consistent system. Furthermore, **the repository does not yet implement a deterministic, automated cross-store reconciliation tool/API** across PostgreSQL, `etcd`, and SQLite—this remains an unresolved `PRODUCTION BLOCKER` (`BLK-05`). This framework remains unvalidated until **two consecutive repeatable staging DR drills** pass with measured RPO/RTO and zero monotonicity violations.
+
+Proposed recovery ordering (**DOCUMENTED REQUIREMENT** — *controlled incident procedure requiring explicit authorization and change window*):
+1. **Halt Ingestion & Fence Witness Traffic:** Stop Witness gRPC listeners / scale Witness deployment to `0` so no stale leases or outbox entries can be committed during restore.
+2. **Select & Restore Authoritative PostgreSQL Recovery Point (`BLK-06`):** Recover PostgreSQL via `pg_basebackup` + WAL PITR to a selected recovery target timestamp/LSN; verify `witness_epochs`, `witness_raft_state`, and `witness_snapshots` tables are intact.
+3. **Match & Verify Snapshot Objects (`BLK-07`):** Ensure snapshot objects referenced by `witness_snapshots` (`status = 'COMMITTED'`) exist in POSIX/S3/GCS storage and pass `SnapshotManager.loadAndVerifyStrict()` / `verifyAndDeserializeSnapshot()` (`snapshot_id`, `cluster_id`, `epoch_id`, `byteSize`, `snapshotHash`, `integrityHash`).
+4. **Restore / Re-align `etcd` Revision State (`BLK-08`):** Inspect `witness_raft_state` and `witness_snapshots` (`last_applied_etcd_revision`, `last_applied_sub_index`) for the restored PostgreSQL point, and restore/align `etcd` so `etcd` does not lag behind or diverge from committed PostgreSQL epoch state. Confirm `CompactionCoordinator` reconciles `compactedRevision` cleanly (`ALREADY_COMPACTED` / `getStatus()`). *(Unresolved gap: deterministic automated cross-store alignment is not yet implemented.)*
+5. **Reconcile Core SDK SQLite Clients:** Apply §4.1 (revoke affected issuer keys, drain TTLs, verify NTP, obtain independent on-chain receipt reconciliation).
+6. **Post-Restore Readiness & RPC Validation (Required Before Traffic Resumes):** Start Witness daemon (`npm start` / Kubernetes Deployment), verify `GET /readyz` returns HTTP `200` with **all** readiness flags healthy (`startupReconciliationComplete: true`, `databaseAvailable: true`, `revocationReady: true`, `shuttingDown: false`, `admissionAccepting: true`), and execute a smoke `GetSyncStatus` gRPC check before re-enabling client traffic.
 
 ---
 
@@ -190,14 +251,16 @@ Because `Web3UserEngine` accepts only a **single public key** at instantiation a
 #### Step 4: Reconfigure Witness Daemon
 Update witness environment configuration:
 ```bash
-WITNESS_AWS_KMS_KEY_ID="<new-key-arn>"
+WITNESS_AWS_KEY_ID="<new-key-arn>"
 WITNESS_EXPECTED_KEY_FINGERPRINT="<new-fingerprint>"
 ```
 
 #### Step 5: Rolling Restart & Validation
 Restart witness daemon instances. Sockets bind only after successful key probe against the new Key ARN.
 
-#### Step 6: Old Key Retirement Policy
+#### Step 6: Old Key Retirement Policy *(Irreversible — Controlled Change-Window Procedure)*
+> [!CAUTION]
+> Disabling or scheduling deletion of a cloud KMS key is a high-impact, potentially irreversible operation. Execute only under an approved change window after verifying zero active instances depend on the key.
 - Once all in-flight tickets signed by the old key have drained, disable signing on the old key resource to prevent further use:
   ```bash
   aws kms disable-key --key-id <old-key-arn>
@@ -257,7 +320,9 @@ WITNESS_EXPECTED_KEY_FINGERPRINT="<new-fingerprint>"
 #### Step 5: Rolling Restart
 Restart witness daemon instances. Service verifies `ENABLED` state, fetches public key, validates CRC32C, and confirms fingerprint match before listener binding.
 
-#### Step 6: Old Key Version Deprecation & Scheduled Destruction
+#### Step 6: Old Key Version Deprecation & Scheduled Destruction *(Irreversible — Controlled Change-Window Procedure)*
+> [!CAUTION]
+> Disabling or scheduling destruction of a `CryptoKeyVersion` prevents future signing and becomes irreversible after the destruction window. Execute only under an approved change window.
 - Disable old version:
   ```bash
   gcloud kms keys versions disable 1 \
@@ -428,5 +493,86 @@ Remote cloud KMS lifecycle actions (such as disabling an AWS KMS key resource, s
   }
   ```
 - **GCP Cloud KMS Custom IAM Role:**
+  - `cloudkms.cryptoKeyVersions.get` (initialization metadata check for state, protection level, and algorithm)
   - `cloudkms.cryptoKeyVersions.viewPublicKey` (initialization probe and fingerprint verification)
   - `cloudkms.cryptoKeyVersions.useToSign` (receipt signing)
+
+---
+
+### 6.6 Cloud KMS Environment Policy & Opt-In Live Sandbox Validation
+
+#### GCP Protection Level Policy
+- **Production (`NODE_ENV=production`):** Only **HSM**-backed GCP Cloud KMS keys (`protectionLevel: "HSM"` / `2`) are accepted. `SOFTWARE`, `EXTERNAL`, `EXTERNAL_VPC`, and unknown protection levels are rejected. Attempting to set `WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX=true` (or `allowSoftwareInSandbox: true` in code) in production fails closed immediately with `KmsConfigurationError`.
+- **Non-Production Sandbox (`NODE_ENV !== "production"`):** `HSM` is accepted by default and `SOFTWARE` is rejected by default. `SOFTWARE` keys are permitted **only** when `WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX=true` (exact string `"true"`).
+
+#### AWS FIPS Endpoint Configuration
+- `AwsKmsWitnessSigner` defaults `useFipsEndpoint` to `true` when `NODE_ENV=production`, targeting `https://kms-fips.<region>.amazonaws.com`.
+- In AWS regions that do not publish a KMS FIPS endpoint (or during non-FIPS sandbox testing), set `WITNESS_AWS_USE_FIPS=false` explicitly.
+- The canonical environment variable for the AWS KMS key is `WITNESS_AWS_KEY_ID` (never `WITNESS_AWS_KMS_KEY_ID`).
+
+#### Opt-In Live Sandbox Validation (`test/witness/cloud-kms-live.real.test.ts`)
+Live AWS/GCP KMS tests are **skipped by default** in all CI and local test runs. To run them against isolated, pre-provisioned sandbox keys:
+1. Ensure `NODE_ENV` is **not** `production` (live sandbox tests fail closed if `NODE_ENV=production` or `NODE_ENV` is unset).
+2. Set `WEB3USER_KMS_LIVE_TEST=1` and provider-specific confirmation and fingerprint variables (never shared across providers):
+   - **AWS:** `WITNESS_AWS_KEY_ID`, `WITNESS_AWS_SANDBOX_CONFIRM` (must match `WITNESS_AWS_KEY_ID`), `WITNESS_AWS_REGION`, and `WITNESS_AWS_EXPECTED_KEY_FINGERPRINT`.
+   - **GCP:** `WITNESS_GCP_KEY_VERSION_NAME`, `WITNESS_GCP_SANDBOX_CONFIRM` (must match `WITNESS_GCP_KEY_VERSION_NAME`), `WITNESS_GCP_EXPECTED_KEY_FINGERPRINT`, and `WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX=true` (only if testing a GCP `SOFTWARE` sandbox key).
+   Resource identifiers containing production-like markers (`prod`, `production`) or lacking a `sandbox`/`staging`/`dev`/`test` marker are rejected.
+3. Provide scoped sandbox credentials.
+4. The live harness never creates, rotates, or deletes keys, never modifies IAM policies, and cleans up signer/client instances in `finally` blocks.
+
+### 6.7 Key Custody & Verification Status Summary (`BLK-03`, `BLK-04`)
+
+| Signer / Custody Mode | Current Evidence | Production Suitability |
+|---|---|---|
+| `LocalEd25519WitnessSigner` | **VERIFIED LOCALLY** (unit, `SIGKILL`, Docker/K8s tests) | **Non-prod / capped beta only** (in-memory key; requires persistent host secret & explicit tester disclosure). |
+| **AWS KMS (`ECC_NIST_EDWARDS25519`)** | **VERIFIED IN SANDBOX** (Stage 5I.63, `ap-south-1`, SSO admin role) | Requires dedicated least-privilege IAM role (§6.5) before production (**NOT YET VERIFIED**). |
+| **GCP Cloud KMS (`EC_SIGN_ED25519`)** | **VERIFIED IN SANDBOX** (Stage 5I.64, `SOFTWARE` key, `roles/owner`) | Production requires **`HSM`** protection level (§6.6) + scoped `roles/cloudkms.signerVerifier` (**NOT YET VERIFIED**). |
+| **Air-Gapped Backup Key Ceremony (`BLK-04`)** | **NOT YET VERIFIED** (**PRODUCTION BLOCKER**) | Mandatory offline key generation, dual custody, and physical Safes A/B provisioning before unrestricted production. |
+
+*(Sandbox signing success proves cryptographic and adapter compatibility only; it is **not** production key-custody or least-privilege IAM approval.)*
+
+---
+
+## 7. Monitoring, Readiness Probes & Incident Response (`BLK-09`)
+
+### 7.1 Verified Endpoints & Alerting Stack
+- **HTTP Health & Metrics (`WITNESS_HEALTH_PORT`, opt-in; default `undefined`):**
+  - `GET /healthz`: Process liveness (`200 {"alive":true,"status":"ok"}`); independent of PostgreSQL availability (**VERIFIED LOCALLY**).
+  - `GET /readyz`: Bounded readiness (`WITNESS_HEALTH_CHECK_TIMEOUT_MS=1500`); checks `startupReconciliationComplete`, `!shuttingDown`, `admissionAccepting`, `databaseAvailable`, and `revocationReady` (**VERIFIED LOCALLY**).
+  - `GET /metrics`: Prometheus text exposition (`web3user_witness_alive`, `web3user_witness_ready`, `web3user_witness_shutting_down`, etc.) (**VERIFIED LOCALLY**).
+- **External Alert Delivery (Stage 5I.65):** Prometheus + Alertmanager `v0.28.1` verified firing and resolved alert delivery to Discord `#web3user-sandbox-alerts` (**VERIFIED IN SANDBOX**).
+- **Kubernetes Probes (Stage 5I.66):** Verified on single-node `kubeadm` (`v1.36.1`) with `LocalEd25519WitnessSigner` and `WITNESS_ALLOW_INSECURE_GRPC=true`: startup (`/readyz`), liveness (`/healthz`), readiness (`/readyz` `503` on PG outage / `200` on recovery with `0` restarts), and graceful `SIGTERM` (`6.58s` < `terminationGracePeriodSeconds: 30`) (**VERIFIED LOCALLY**). *Note: This does **not** verify in-cluster mTLS + Cloud KMS integration.*
+- **24-Hour Operational Baseline (`BLK-09`):** Continuous 24-hour staging/production Prometheus soak is **NOT YET VERIFIED** (**PRODUCTION BLOCKER**).
+
+### 7.2 Operator Incident Response Procedures (**DOCUMENTED REQUIREMENT** — *Controlled Incident Procedures*)
+> [!NOTE]
+> Infrastructure scaling, pod/process termination, manual `etcd` compaction, and DR restores are controlled incident procedures requiring operator authorization.
+- **PostgreSQL Outage / `/readyz` Returning `503`:** Confirm `/healthz` stays `200` (do not force-restart Witness pods). Inspect PostgreSQL connectivity/health (`pg_isready`), restore PostgreSQL service, and confirm `/readyz` recovers to `200` (`databaseAvailable: true`). If storage was lost, follow §4.2.
+- **Revocation Stale (`revocationReady: false`):** Inspect PostgreSQL connectivity and `witness_revocation_state` table integrity; verify `RevocationFreshnessWorker` polling is not blocked. Traffic remains fail-closed (`UNAVAILABLE (14)`) until synced.
+- **Snapshot Cleanup Failure (`status = 'DELETING'`):** Inspect storage backend logs/permissions (S3/GCS/POSIX); fix underlying I/O or IAM issue and re-run `cleanupSnapshots()` (idempotent).
+- **`etcd` Revision / Compaction Alerts:** Keep `automaticCompactionEnabled=false` until `operationalBaselineVerified=true`; inspect `etcd` cluster health and revision growth before manual compaction.
+- **Alert Delivery Failure:** Check Alertmanager `/metrics` (`alertmanager_notifications_failed_total`) and webhook secret/TLS validity; verify fallback operator escalation channel.
+
+---
+
+## 8. Deployment Readiness Checklists (Beta vs. Unrestricted Production)
+
+### 8.1 Restricted Non-Production Design-Partner Beta (**CONDITIONAL GO** — Stage A Gates Required)
+Permitted **only** for testnet / capped non-production workloads after all Stage A gates are closed on a dedicated beta host:
+- [ ] Written partner disclosure: *unaudited pre-release*, non-production/testnet only, `LocalEd25519WitnessSigner` (non-HSM) where applicable.
+- [ ] Hosted non-production VM (not developer laptop) with `E2=true` (`releaseCommitPreCheckConnBetweenPolls=true`), `E3=false`, `maxAdmissionRetries=0`, and global rate limit `<= 25 RPS` (under E2-only qualified conditions).
+- [ ] Per-tenant mTLS client certificates (`WITNESS_ALLOW_INSECURE_GRPC=false`), strict `policyId` isolation, and `BLK-02` revocation freshness worker active.
+- [ ] Persistent Ed25519 signing key storage + automated daily `pg_basebackup` / WAL archiving + 1 verified restore drill on the beta VM.
+- [ ] 24-hour Prometheus + Alertmanager soak on the beta VM with verified live alert delivery to the operator channel.
+
+### 8.2 Unrestricted Commercial Production (**NO-GO** — Open Blockers)
+Unrestricted production remains **NO-GO** until all remaining blockers are closed with auditable evidence:
+- [ ] `BLK-03` / `BLK-12`: Least-privilege AWS/GCP KMS IAM roles, GCP `HSM` protection verification, K8s mTLS + Cloud KMS verification, and clean committed `main` release.
+- [ ] `BLK-04`: Air-gapped backup key ceremony + dual custody + physical Safes A/B.
+- [ ] `BLK-05`: Two repeatable cross-store DR drills (SQLite + PG + `etcd` + snapshots) with measured RPO/RTO.
+- [ ] `BLK-06`: Multi-AZ HA PostgreSQL failover, enforced PG TLS, automated WAL PITR, and least-privilege `web3user_app` / `web3user_migrator` verification.
+- [ ] `BLK-07`: Live AWS S3 (`6/6`) and (if supported) live GCP GCS snapshot verification.
+- [ ] `BLK-08`: Production multi-node `etcd` Raft failover during compaction + partition healing.
+- [ ] `BLK-09`: 24-hour HA Prometheus operational baseline (`operationalBaselineVerified: true`).
+- [ ] `BLK-10`: Independent external commercial security audit (`0` unresolved Critical/High).
+- [ ] `BLK-11`: Public SDK / hosted production API release with `BLK-02` enforced.

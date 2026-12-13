@@ -366,5 +366,169 @@ describe("Milestone 13-D Phase D2: Signer Factory & Configuration Suite (FN-SEC-
         }),
       ).toThrow(/Conflicting configuration: WITNESS_EXPECTED_KEY_FINGERPRINT and WITNESS_KMS_EXPECTED_FINGERPRINT are both set but do not match/);
     });
+
+    it("enforces WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX strictness and production fail-closed policy", () => {
+      const gcpKey = "projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1";
+
+      // 1. Missing override defaults to false
+      const cfgDefault = loadWitnessSignerConfigFromEnv({
+        WITNESS_SIGNER_PROVIDER: "gcp",
+        WITNESS_GCP_KEY_VERSION_NAME: gcpKey,
+      });
+      expect(cfgDefault.provider).toBe("gcp");
+      if (cfgDefault.provider === "gcp") {
+        expect(cfgDefault.allowSoftwareInSandbox).toBe(false);
+      }
+
+      // 2. Only exact string 'true' enables the override
+      for (const nonTrue of ["1", "yes", "TRUE", "True", "false", "0", ""]) {
+        const cfg = loadWitnessSignerConfigFromEnv({
+          WITNESS_SIGNER_PROVIDER: "gcp",
+          WITNESS_GCP_KEY_VERSION_NAME: gcpKey,
+          WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX: nonTrue,
+        });
+        if (cfg.provider === "gcp") {
+          expect(cfg.allowSoftwareInSandbox).toBe(false);
+        }
+      }
+
+      const cfgTrue = loadWitnessSignerConfigFromEnv({
+        WITNESS_SIGNER_PROVIDER: "gcp",
+        WITNESS_GCP_KEY_VERSION_NAME: gcpKey,
+        WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX: "true",
+      });
+      if (cfgTrue.provider === "gcp") {
+        expect(cfgTrue.allowSoftwareInSandbox).toBe(true);
+      }
+
+      // 3. Production cannot enable the override via env loader
+      expect(() =>
+        loadWitnessSignerConfigFromEnv({
+          NODE_ENV: "production",
+          WITNESS_SIGNER_PROVIDER: "gcp",
+          WITNESS_GCP_KEY_VERSION_NAME: gcpKey,
+          WITNESS_EXPECTED_KEY_FINGERPRINT: testFingerprint,
+          WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX: "true",
+        }),
+      ).toThrow(/SECURITY_VIOLATION: WITNESS_GCP_ALLOW_SOFTWARE_IN_SANDBOX cannot be enabled in production mode/);
+
+      // 4. Direct signer construction via factory cannot bypass production restriction
+      process.env.NODE_ENV = "production";
+      expect(() =>
+        createWitnessSignerFromConfig({
+          provider: "gcp",
+          witnessId: "witness-gcp-prod-bypass",
+          keyVersionName: gcpKey,
+          expectedKeyFingerprint: testFingerprint,
+          allowSoftwareInSandbox: true,
+        }),
+      ).toThrow(/SECURITY_VIOLATION: allowSoftwareInSandbox cannot be enabled in production mode/);
+    });
+
+    it("enforces AWS KMS FIPS fail-closed policy across factory and environment combinations", () => {
+      const baseAwsEnv = {
+        WITNESS_SIGNER_PROVIDER: "aws",
+        WITNESS_AWS_KEY_ID: "arn:aws:kms:ap-south-1:123456789012:key/test-key",
+        WITNESS_AWS_REGION: "ap-south-1",
+        WITNESS_EXPECTED_KEY_FINGERPRINT: testFingerprint,
+      };
+
+      // 1. NODE_ENV=production, FIPS variable omitted -> accepted, FIPS enabled
+      process.env.NODE_ENV = "production";
+      const prodOmitted = loadWitnessSignerConfigFromEnv({ ...baseAwsEnv, NODE_ENV: "production" });
+      expect(prodOmitted.provider === "aws" && prodOmitted.useFipsEndpoint).toBe(true);
+
+      // 2. NODE_ENV=production, FIPS variable true -> accepted, FIPS enabled
+      const prodTrue = loadWitnessSignerConfigFromEnv({
+        ...baseAwsEnv,
+        NODE_ENV: "production",
+        WITNESS_AWS_USE_FIPS: "true",
+      });
+      expect(prodTrue.provider === "aws" && prodTrue.useFipsEndpoint).toBe(true);
+
+      // 3. NODE_ENV=production, FIPS variable false -> rejected with KmsConfigurationError (no secrets leaked)
+      let prodFalseErr: any;
+      try {
+        loadWitnessSignerConfigFromEnv({
+          ...baseAwsEnv,
+          NODE_ENV: "production",
+          WITNESS_AWS_USE_FIPS: "false",
+          WITNESS_AWS_ACCESS_KEY_ID: "AKIA_FAKE_KEY_ID",
+          WITNESS_AWS_SECRET_ACCESS_KEY: "SECRET_FAKE_KEY_VALUE",
+        });
+      } catch (err) {
+        prodFalseErr = err;
+      }
+      expect(prodFalseErr).toBeInstanceOf(KmsConfigurationError);
+      expect(prodFalseErr.message).toMatch(/SECURITY_VIOLATION.*FIPS/);
+      expect(prodFalseErr.message).not.toContain("AKIA_FAKE_KEY_ID");
+      expect(prodFalseErr.message).not.toContain("SECRET_FAKE_KEY_VALUE");
+      expect(prodFalseErr.message).not.toContain("123456789012");
+
+      // 4. Process production env with injected non-production env -> still enforces production FIPS
+      expect(() =>
+        loadWitnessSignerConfigFromEnv({
+          ...baseAwsEnv,
+          NODE_ENV: "test",
+          WITNESS_AWS_USE_FIPS: "false",
+        }),
+      ).toThrow(KmsConfigurationError);
+      const procProdInjectedTestOmitted = loadWitnessSignerConfigFromEnv({
+        ...baseAwsEnv,
+        NODE_ENV: "test",
+      });
+      expect(procProdInjectedTestOmitted.provider === "aws" && procProdInjectedTestOmitted.useFipsEndpoint).toBe(true);
+
+      // 5. Factory-injected production env with non-production process.env -> enforces production FIPS
+      process.env.NODE_ENV = "test";
+      expect(() =>
+        loadWitnessSignerConfigFromEnv({
+          ...baseAwsEnv,
+          NODE_ENV: "production",
+          WITNESS_AWS_USE_FIPS: "false",
+        }),
+      ).toThrow(KmsConfigurationError);
+      const injectedProdOmitted = loadWitnessSignerConfigFromEnv({
+        ...baseAwsEnv,
+        NODE_ENV: "production",
+      });
+      expect(injectedProdOmitted.provider === "aws" && injectedProdOmitted.useFipsEndpoint).toBe(true);
+
+      // 6. NODE_ENV=test, FIPS variable omitted -> false; explicit false -> false; explicit true -> true
+      const testOmitted = loadWitnessSignerConfigFromEnv({ ...baseAwsEnv, NODE_ENV: "test" });
+      expect(testOmitted.provider === "aws" && testOmitted.useFipsEndpoint).toBe(false);
+      const testFalse = loadWitnessSignerConfigFromEnv({
+        ...baseAwsEnv,
+        NODE_ENV: "test",
+        WITNESS_AWS_USE_FIPS: "false",
+      });
+      expect(testFalse.provider === "aws" && testFalse.useFipsEndpoint).toBe(false);
+      const testTrue = loadWitnessSignerConfigFromEnv({
+        ...baseAwsEnv,
+        NODE_ENV: "test",
+        WITNESS_AWS_USE_FIPS: "true",
+      });
+      expect(testTrue.provider === "aws" && testTrue.useFipsEndpoint).toBe(true);
+
+      // 7. NODE_ENV=development, FIPS variable false -> accepted
+      process.env.NODE_ENV = "development";
+      const devFalse = loadWitnessSignerConfigFromEnv({
+        ...baseAwsEnv,
+        NODE_ENV: "development",
+        WITNESS_AWS_USE_FIPS: "false",
+      });
+      expect(devFalse.provider === "aws" && devFalse.useFipsEndpoint).toBe(false);
+
+      // 8. Invalid boolean values -> rejected with KmsConfigurationError
+      for (const badBool of ["maybe", "2", "disabled", "null"]) {
+        expect(() =>
+          loadWitnessSignerConfigFromEnv({
+            ...baseAwsEnv,
+            NODE_ENV: "test",
+            WITNESS_AWS_USE_FIPS: badBool,
+          }),
+        ).toThrow(KmsConfigurationError);
+      }
+    });
   });
 });

@@ -15,10 +15,13 @@ import {
   KmsConfigurationError,
   KmsKeyValidationError,
   WitnessUnavailableError,
+  DEFAULT_TOTAL_TIMEOUT_MS,
+  HARD_MAX_TIMEOUT_MS,
   MAX_PER_ATTEMPT_DEADLINE_MS,
   BASE_BACKOFF_MS,
   MAX_BACKOFF_MS,
   MIN_REMAINING_BUDGET_FOR_RETRY_MS,
+  sanitizeKmsProviderError,
   verifyGcpPublicKeyCrc32c,
   parseSpkiPemToDer,
   extractRawEd25519PublicKey,
@@ -26,6 +29,7 @@ import {
 
 export class GcpKmsWitnessSigner extends CloudKmsWitnessSigner<GcpKmsSignerConfig> {
   private client: KeyManagementServiceClient;
+  private readonly allowSoftwareInSandbox: boolean;
 
   constructor(config: GcpKmsSignerConfig, clientOverride?: KeyManagementServiceClient) {
     if (!config.keyVersionName || typeof config.keyVersionName !== "string" || config.keyVersionName.trim() === "") {
@@ -40,7 +44,18 @@ export class GcpKmsWitnessSigner extends CloudKmsWitnessSigner<GcpKmsSignerConfi
       );
     }
 
-    super(config);
+    const allowSoftwareInSandbox = config.allowSoftwareInSandbox ?? false;
+    if (process.env.NODE_ENV === "production" && allowSoftwareInSandbox) {
+      throw new KmsConfigurationError(
+        "SECURITY_VIOLATION: allowSoftwareInSandbox cannot be enabled in production mode; GCP HSM protection is mandatory",
+      );
+    }
+
+    super({
+      ...config,
+      allowSoftwareInSandbox,
+    });
+    this.allowSoftwareInSandbox = allowSoftwareInSandbox;
 
     if (clientOverride) {
       this.client = clientOverride;
@@ -50,11 +65,33 @@ export class GcpKmsWitnessSigner extends CloudKmsWitnessSigner<GcpKmsSignerConfi
   }
 
   protected override async doInitialize(): Promise<void> {
+    const totalInitBudget = Math.min(
+      this.config.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS,
+      HARD_MAX_TIMEOUT_MS,
+    );
+    const initStartTime = performance.now();
+    let activeAbortController: AbortController | null = null;
+
     try {
-      // RPC 1: Inspect CryptoKeyVersion Metadata
-      const [versionMeta] = await this.client.getCryptoKeyVersion({
-        name: this.config.keyVersionName,
-      });
+      // RPC 1: Inspect CryptoKeyVersion Metadata (bounded by totalInitBudget <= HARD_MAX_TIMEOUT_MS)
+      const rpc1Deadline = totalInitBudget;
+      const rpc1Abort = new AbortController();
+      activeAbortController = rpc1Abort;
+      const rpc1Timer = setTimeout(() => rpc1Abort.abort(), rpc1Deadline);
+
+      let versionMeta: any;
+      try {
+        [versionMeta] = await this.client.getCryptoKeyVersion(
+          { name: this.config.keyVersionName },
+          {
+            timeout: rpc1Deadline,
+            retry: null,
+            signal: rpc1Abort.signal,
+          },
+        );
+      } finally {
+        clearTimeout(rpc1Timer);
+      }
 
       if (!versionMeta || versionMeta.name !== this.config.keyVersionName) {
         throw new KmsKeyValidationError(
@@ -68,9 +105,19 @@ export class GcpKmsWitnessSigner extends CloudKmsWitnessSigner<GcpKmsSignerConfi
         );
       }
 
-      if (versionMeta.protectionLevel !== "SOFTWARE" && versionMeta.protectionLevel !== 1) {
+      const isProduction = process.env.NODE_ENV === "production";
+      const isHsm = versionMeta.protectionLevel === "HSM" || versionMeta.protectionLevel === 2;
+      const isSoftware = versionMeta.protectionLevel === "SOFTWARE" || versionMeta.protectionLevel === 1;
+
+      if (isProduction) {
+        if (!isHsm) {
+          throw new KmsKeyValidationError(
+            `Unexpected protectionLevel in production: expected HSM, received '${String(versionMeta.protectionLevel)}'`,
+          );
+        }
+      } else if (!isHsm && !(isSoftware && this.allowSoftwareInSandbox)) {
         throw new KmsKeyValidationError(
-          `Unexpected protectionLevel: expected SOFTWARE, received '${String(versionMeta.protectionLevel)}'`,
+          `Unexpected protectionLevel: expected HSM${this.allowSoftwareInSandbox ? " or SOFTWARE (sandbox)" : ""}, received '${String(versionMeta.protectionLevel)}'`,
         );
       }
 
@@ -80,10 +127,35 @@ export class GcpKmsWitnessSigner extends CloudKmsWitnessSigner<GcpKmsSignerConfi
         );
       }
 
-      // RPC 2: Retrieve Public Key & Verify CRC32C Checksum
-      const [publicKey] = await this.client.getPublicKey({
-        name: this.config.keyVersionName,
-      });
+      const remainingAfterRpc1 = totalInitBudget - (performance.now() - initStartTime);
+      if (remainingAfterRpc1 <= 0) {
+        throw new WitnessUnavailableError({
+          message: "GCP Cloud KMS initialization timed out before getPublicKey",
+          reason: "INITIALIZATION_TIMEOUT_EXCEEDED",
+          proofOfNonExecution: true,
+          retryAttempts: 0,
+        });
+      }
+
+      // RPC 2: Retrieve Public Key & Verify CRC32C Checksum (bounded by remaining totalInitBudget)
+      const rpc2Deadline = remainingAfterRpc1;
+      const rpc2Abort = new AbortController();
+      activeAbortController = rpc2Abort;
+      const rpc2Timer = setTimeout(() => rpc2Abort.abort(), rpc2Deadline);
+
+      let publicKey: any;
+      try {
+        [publicKey] = await this.client.getPublicKey(
+          { name: this.config.keyVersionName },
+          {
+            timeout: rpc2Deadline,
+            retry: null,
+            signal: rpc2Abort.signal,
+          },
+        );
+      } finally {
+        clearTimeout(rpc2Timer);
+      }
 
       if (!publicKey || publicKey.name !== this.config.keyVersionName) {
         throw new KmsKeyValidationError(
@@ -112,13 +184,27 @@ export class GcpKmsWitnessSigner extends CloudKmsWitnessSigner<GcpKmsSignerConfi
 
       // Validate fingerprint against expectedKeyFingerprint
       this.validateFingerprint(rawKeyBytes);
-    } catch (err) {
-      if (err instanceof KmsKeyValidationError || err instanceof KmsConfigurationError) {
+    } catch (err: any) {
+      if (
+        err instanceof KmsKeyValidationError ||
+        err instanceof KmsConfigurationError ||
+        err instanceof WitnessUnavailableError
+      ) {
         throw err;
       }
+      const isClientAbort = err?.name === "AbortError" || activeAbortController?.signal.aborted === true;
+      const reason = isClientAbort ? "INITIALIZATION_TIMEOUT_EXCEEDED" : "INITIALIZATION_FAILED";
+      const sanitized = sanitizeKmsProviderError(err);
+      console.error("[GcpKmsWitnessSigner] Initialization failed", {
+        witnessId: this.config.witnessId,
+        reason,
+        code: sanitized.code,
+        type: sanitized.name,
+        httpStatusCode: sanitized.httpStatusCode,
+      });
       throw new WitnessUnavailableError({
-        message: `GCP Cloud KMS initialization failed: ${err instanceof Error ? err.message : String(err)}`,
-        reason: "INITIALIZATION_FAILED",
+        message: `GCP Cloud KMS initialization failed (${sanitized.summary})`,
+        reason,
         proofOfNonExecution: true,
         retryAttempts: 0,
         cause: err,
@@ -209,9 +295,19 @@ export class GcpKmsWitnessSigner extends CloudKmsWitnessSigner<GcpKmsSignerConfi
         const reason = isClientAbort
           ? "ATTEMPT_TIMEOUT_EXCEEDED"
           : (err?.code ? `GRPC_${err.code}` : "GCP_KMS_SIGN_FAILED");
+        const sanitized = sanitizeKmsProviderError(err);
+        console.error("[GcpKmsWitnessSigner] Signing failed", {
+          witnessId: this.config.witnessId,
+          attempt,
+          maxAttempts: maxRetries + 1,
+          reason,
+          code: sanitized.code,
+          type: sanitized.name,
+          httpStatusCode: sanitized.httpStatusCode,
+        });
 
         throw new WitnessUnavailableError({
-          message: `GCP KMS signing failed [attempt ${attempt}/${maxRetries + 1}]: ${err?.message || String(err)}`,
+          message: `GCP KMS signing failed [attempt ${attempt}/${maxRetries + 1}] (${sanitized.summary})`,
           reason,
           proofOfNonExecution: isPreDispatchSocketError,
           retryAttempts: attempt,

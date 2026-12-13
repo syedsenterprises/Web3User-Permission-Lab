@@ -43,6 +43,13 @@ export const SNAPSHOT_FORMAT_VERSION = 1 as const;
 export const DEFAULT_LEASE_TTL_SECONDS = 600; // 10 minutes
 export const DEFAULT_CLEANUP_GRACE_PERIOD_SECONDS = 3600; // 1 hour
 
+const VALID_EPOCH_LIFECYCLE_STATES = new Set<EpochLifecycleState>([
+  "INITIAL",
+  "ACTIVE",
+  "QUARANTINED",
+  "TERMINATED",
+]);
+
 export type SnapshotStorageBackendType = "posix_fs" | "s3" | "gcs";
 export type SnapshotLifecycleStatus = "STAGED" | "COMMITTED" | "DELETING";
 
@@ -350,6 +357,27 @@ export function verifyAndDeserializeSnapshot(
     );
   }
 
+  if (
+    typeof m.epochState !== "string" ||
+    !VALID_EPOCH_LIFECYCLE_STATES.has(m.epochState as EpochLifecycleState)
+  ) {
+    throw new SnapshotIntegrityError(
+      `Invalid snapshot epochState: ${String(m.epochState)}`,
+      "INVALID_EPOCH_STATE"
+    );
+  }
+
+  if (
+    typeof m.epochHeight !== "number" ||
+    !Number.isSafeInteger(m.epochHeight) ||
+    m.epochHeight < 0
+  ) {
+    throw new SnapshotIntegrityError(
+      `Invalid snapshot epochHeight: ${String(m.epochHeight)}`,
+      "INVALID_EPOCH_HEIGHT"
+    );
+  }
+
   const lastAppliedAppIndex = parseBigIntString(m.lastAppliedAppIndex, "lastAppliedAppIndex");
   if (lastAppliedAppIndex !== expected.snapshotIndex) {
     throw new SnapshotIntegrityError(
@@ -509,15 +537,48 @@ export class PosixSnapshotStorageBackend implements SnapshotStorageBackend {
     return path.join(this.rootDir, c, e, `${s}.snap`);
   }
 
+  private isStrictlyInsideRoot(candidate: string, root: string): boolean {
+    const normCandidate = process.platform === "win32" ? candidate.toLowerCase() : candidate;
+    const normRoot = process.platform === "win32" ? root.toLowerCase() : root;
+    const rootWithSep = normRoot.endsWith(path.sep) ? normRoot : normRoot + path.sep;
+    return normCandidate.startsWith(rootWithSep);
+  }
+
   private resolveSafePath(uri: string): string {
     const resolved = path.resolve(uri);
-    const rootWithSep = this.rootDir.endsWith(path.sep)
-      ? this.rootDir
-      : this.rootDir + path.sep;
-    if (!resolved.startsWith(rootWithSep)) {
+    if (!this.isStrictlyInsideRoot(resolved, this.rootDir)) {
       throw new SnapshotError(`Path traversal rejected for URI '${uri}'`, "PATH_TRAVERSAL_REJECTED");
     }
-    return resolved;
+
+    const realRoot = fs.existsSync(this.rootDir) ? fs.realpathSync(this.rootDir) : this.rootDir;
+    const suffixes: string[] = [];
+    let cursor = resolved;
+    while (!fs.existsSync(cursor)) {
+      try {
+        const st = fs.lstatSync(cursor);
+        if (st.isSymbolicLink()) {
+          const linkTarget = path.resolve(path.dirname(cursor), fs.readlinkSync(cursor));
+          if (!this.isStrictlyInsideRoot(linkTarget, realRoot)) {
+            throw new SnapshotError(`Symlink traversal rejected for URI '${uri}'`, "PATH_TRAVERSAL_REJECTED");
+          }
+        }
+      } catch (err) {
+        if (err instanceof SnapshotError) throw err;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        break;
+      }
+      suffixes.unshift(path.basename(cursor));
+      cursor = parent;
+    }
+
+    const realAncestor = fs.existsSync(cursor) ? fs.realpathSync(cursor) : cursor;
+    const realResolved = suffixes.length > 0 ? path.join(realAncestor, ...suffixes) : realAncestor;
+    if (!this.isStrictlyInsideRoot(realResolved, realRoot)) {
+      throw new SnapshotError(`Symlink traversal rejected for URI '${uri}'`, "PATH_TRAVERSAL_REJECTED");
+    }
+    return realResolved;
   }
 
   public async putAndVerify(

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web3User System Architecture &amp; Mindmap</title>
+<meta name="description" content="Web3User Permission Lab system architecture: core policy engine, SQLite WAL persistence, PostgreSQL gRPC mTLS witness, etcd consensus harness, and KMS signers.">
+<link rel="canonical" href="https://web3user.tech/docs/architecture.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Web3User System Architecture &amp; Mindmap">
+<meta property="og:description" content="Core policy engine, SQLite WAL persistence, PostgreSQL gRPC mTLS witness, etcd consensus harness, and KMS signers.">
+<meta property="og:url" content="https://web3user.tech/docs/architecture.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Web3User System Architecture and Subsystem Inventory",
+  "description": "Subsystem breakdown covering policy evaluation, cryptographic binding, SQLite WAL storage, PostgreSQL witness, etcd adapter, and KMS signers.",
+  "url": "https://web3user.tech/docs/architecture.html",
+  "author": {
+    "@type": "Person",
+    "name": "Syed Shahed",
+    "affiliation": { "@type": "Organization", "name": "Syed's Enterprises", "url": "https://syedsenterprises.org/" }
+  },
+  "publisher": { "@type": "Organization", "name": "Web3User", "url": "https://web3user.tech/" }
+}
+</script>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#111d30;--line:#263752;--text:#eef4ff;--muted:#a7b6cc;--cyan:#71e2d0}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.7 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+a{color:var(--cyan)}.wrap{width:min(920px,calc(100% - 36px));margin:auto;padding:28px 0 64px}
+nav{display:flex;flex-wrap:wrap;gap:16px;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:32px;font-size:.95rem}
+h1{font-size:clamp(1.9rem,4vw,2.8rem);line-height:1.15;margin:0 0 14px}h2{margin:34px 0 10px;font-size:1.45rem;color:#fff}
+p,li{color:var(--muted)}code{color:var(--cyan);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a href="/">Home</a>
+    <a href="/docs/whitepaper.html">Whitepaper</a>
+    <a href="/docs/roadmap.html">Roadmap</a>
+    <a href="/docs/architecture.html">Architecture</a>
+    <a href="https://blog.web3user.tech/" target="_blank" rel="noopener noreferrer">Engineering Blog</a>
+  </nav>
+  <main>
+    <h1>Web3User System Architecture &amp; Mindmap</h1>
+    <p>Web3User separates deterministic off-chain policy evaluation from durable witness consensus and hardware-backed signing.</p>
+    <h2>Subsystem Layers</h2>
+    <ul>
+      <li><strong>Policy &amp; Calldata Binding:</strong> Validates ERC-20 <code>transfer(address,uint256)</code> calldata, contract targets, recipients, and canonical policy digests.</li>
+      <li><strong>SQLite WAL Local Engine:</strong> Atomic single-use replay protection, cumulative UTC budget accumulators, and monotonic clock guards.</li>
+      <li><strong>PostgreSQL Durable Witness Daemon (gRPC mTLS):</strong> <code>src/witness/daemon.ts</code> with epoch state persistence, circuit breaker, idempotency, 30-second revocation freshness enforcement, bounded <code>/readyz</code>, <code>/healthz</code>, and Prometheus <code>/metrics</code> (Docker &amp; local <code>kubeadm</code> probes verified).</li>
+      <li><strong>Cloud KMS/HSM Signing (FN-SEC-01):</strong> Unified PureEd25519 canonical signing across AWS KMS and GCP Cloud KMS with raw-key SHA-256 fingerprint checks (live sandbox verified; production least-privilege IAM &amp; GCP HSM gates remain open).</li>
+      <li><strong>Consensus &amp; Snapshot Layer (M13-D &amp; M1):</strong> Canonical state-machine serialization, hardened snapshot metadata &amp; symlink containment, compaction coordinator, and 3-node <code>etcd</code> test harness (production multi-node HA &amp; cross-store DR <code>BLK-05</code> remain unvalidated).</li>
+    </ul>
+    <h2>Related Resources</h2>
+    <ul>
+      <li><a href="/assets/web3user-project-mindmap-2026-11-29.pdf" target="_blank" rel="noopener noreferrer">Download System Mindmap (PDF)</a></li>
+      <li><a href="/">Try the Client-Side ERC-20 Evaluator Demo</a></li>
+    </ul>
+  </main>
+</div>
+</body>
+</html>

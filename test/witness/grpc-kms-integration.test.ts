@@ -418,7 +418,7 @@ describe("Milestone 13-D Phase D2: gRPC KMS Service Integration Suite (FN-SEC-01
           {
             name: gcpKeyName,
             state: "ENABLED",
-            protectionLevel: "SOFTWARE",
+            protectionLevel: "HSM",
             algorithm: "EC_SIGN_ED25519",
           },
         ],

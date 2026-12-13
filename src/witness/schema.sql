@@ -494,4 +494,28 @@ FOR EACH STATEMENT EXECUTE FUNCTION trg_witness_revocation_block_truncate_func()
 -- GRANT SELECT, INSERT, UPDATE ON witness_revocation_state TO web3user_app;
 -- GRANT SELECT, INSERT ON witness_revoked_certificates TO web3user_app;
 
+-- ============================================================================
+-- 12. BLK-03 Stage 5I.12 (P1): Partitioned Epoch Metadata
+-- ============================================================================
+
+ALTER TABLE witness_epochs
+ADD COLUMN IF NOT EXISTS partition_key VARCHAR(128) NULL;
+
+CREATE INDEX IF NOT EXISTS idx_witness_epochs_partition_key
+ON witness_epochs (partition_key)
+WHERE partition_key IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_witness_epochs_active_partition
+ON witness_epochs (partition_key)
+WHERE partition_key IS NOT NULL AND state = 'ACTIVE';
+
+CREATE SEQUENCE IF NOT EXISTS witness_epoch_height_seq
+AS BIGINT START WITH 1 INCREMENT BY 1 NO CYCLE;
+
+SELECT setval(
+    'witness_epoch_height_seq',
+    GREATEST(COALESCE((SELECT MAX(epoch_height) FROM witness_epochs), 0), 1),
+    (SELECT COUNT(*) > 0 FROM witness_epochs)
+);
+
 

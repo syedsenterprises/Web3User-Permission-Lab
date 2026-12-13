@@ -363,6 +363,68 @@ describe("Milestone 13-D Phase D2: Cloud KMS Witness Signer Suite (FN-SEC-01)", 
       }).not.toThrow();
     });
 
+    it("enforces fail-closed FIPS validation in AwsKmsWitnessSigner constructor before super() and KMSClient", async () => {
+      process.env.NODE_ENV = "production";
+
+      let sendCalled = false;
+      const mockClient: any = {
+        send: async () => {
+          sendCalled = true;
+          return {};
+        },
+      };
+
+      // 1. Direct constructor config useFipsEndpoint: false in production throws BEFORE super() / KMSClient
+      let thrown: any;
+      try {
+        new AwsKmsWitnessSigner(
+          {
+            provider: "aws",
+            witnessId: "witness-aws-prod-no-fips",
+            keyId: "arn:aws:kms:ap-south-1:123456789012:key/test-key-id",
+            region: "ap-south-1",
+            expectedKeyFingerprint: testFingerprint,
+            useFipsEndpoint: false,
+            totalTimeoutMs: 1, // Would fail in super() if FIPS check ran after super()
+            credentials: { accessKeyId: "AKIA_SECRET_ID", secretAccessKey: "SECRET_VALUE" },
+          },
+          mockClient,
+        );
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(KmsConfigurationError);
+      expect(thrown.message).toMatch(/SECURITY_VIOLATION.*FIPS/);
+      expect(thrown.message).not.toContain("AKIA_SECRET_ID");
+      expect(thrown.message).not.toContain("SECRET_VALUE");
+      expect(thrown.message).not.toContain("123456789012");
+      expect(sendCalled).toBe(false);
+
+      // 2. Production direct constructor config omitted defaults to FIPS endpoint
+      const prodDefaultSigner = new AwsKmsWitnessSigner({
+        provider: "aws",
+        witnessId: "witness-aws-prod-default-fips",
+        keyId: "arn:aws:kms:ap-south-1:123456789012:key/test-key-id",
+        region: "ap-south-1",
+        expectedKeyFingerprint: testFingerprint,
+      });
+      const resolvedEndpoint = await (prodDefaultSigner as any).client.config.endpoint();
+      expect(resolvedEndpoint.hostname).toBe("kms-fips.ap-south-1.amazonaws.com");
+
+      // 3. clientOverride remains functional in production when FIPS is not disabled
+      const prodOverrideSigner = new AwsKmsWitnessSigner(
+        {
+          provider: "aws",
+          witnessId: "witness-aws-prod-override",
+          keyId: "arn:aws:kms:ap-south-1:123456789012:key/test-key-id",
+          region: "ap-south-1",
+          expectedKeyFingerprint: testFingerprint,
+        },
+        mockClient,
+      );
+      expect(prodOverrideSigner.getWitnessId()).toBe("witness-aws-prod-override");
+    });
+
     it("initializes with GetPublicKey, asserts ECC_NIST_EDWARDS25519, and caches keys", async () => {
       let getPublicKeyCalled = false;
 
@@ -595,7 +657,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS Witness Signer Suite (FN-SEC-01)", 
       }).toThrow(/Invalid keyVersionName format/);
     });
 
-    it("initializes via dual-RPC: verifies version state & protection level, verifies CRC32C, caches keys", async () => {
+    it("initializes via dual-RPC: verifies version state & HSM protection level, verifies CRC32C, caches keys", async () => {
       let getVersionCalled = false;
       let getPublicKeyCalled = false;
 
@@ -608,7 +670,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS Witness Signer Suite (FN-SEC-01)", 
             {
               name: validKeyVersionName,
               state: "ENABLED",
-              protectionLevel: "SOFTWARE",
+              protectionLevel: "HSM",
               algorithm: "EC_SIGN_ED25519",
             },
           ];
@@ -643,30 +705,125 @@ describe("Milestone 13-D Phase D2: Cloud KMS Witness Signer Suite (FN-SEC-01)", 
       expect(signer.getPublicKeyHex()).toBe(Buffer.from(testRawKeyBytes).toString("hex").toLowerCase());
     });
 
-    it("rejects non-SOFTWARE protectionLevel during initialization", async () => {
-      const mockClient: any = {
+    it("enforces GCP protectionLevel policy across production and sandbox environments", async () => {
+      const origEnv = process.env.NODE_ENV;
+      const validCrc = calculateCrc32c(Buffer.from(testSpkiPem, "utf8"));
+
+      const makeMockClient = (protectionLevel: any): any => ({
         getCryptoKeyVersion: async () => [
           {
             name: validKeyVersionName,
             state: "ENABLED",
-            protectionLevel: "HSM", // Not supported for Ed25519 in GCP
+            protectionLevel,
             algorithm: "EC_SIGN_ED25519",
           },
         ],
-      };
+        getPublicKey: async () => [
+          {
+            name: validKeyVersionName,
+            algorithm: "EC_SIGN_ED25519",
+            pem: testSpkiPem,
+            pemCrc32c: { value: validCrc },
+          },
+        ],
+      });
 
-      const signer = new GcpKmsWitnessSigner(
-        {
-          provider: "gcp",
-          witnessId: "witness-gcp-1",
-          keyVersionName: validKeyVersionName,
-        },
-        mockClient,
-      );
+      try {
+        // 1. Production + HSM (enum 2 and string "HSM"): accepted
+        process.env.NODE_ENV = "production";
+        const prodHsm = new GcpKmsWitnessSigner(
+          {
+            provider: "gcp",
+            witnessId: "witness-gcp-prod-hsm",
+            keyVersionName: validKeyVersionName,
+            expectedKeyFingerprint: testFingerprint,
+          },
+          makeMockClient("HSM"),
+        );
+        await prodHsm.initialize();
+        expect(prodHsm.getState()).toBe("READY");
 
-      await expect(signer.initialize()).rejects.toThrow(KmsKeyValidationError);
-      await expect(signer.initialize()).rejects.toThrow(/expected SOFTWARE, received 'HSM'/);
-      expect(signer.getState()).toBe("FAILED");
+        const prodHsmEnum = new GcpKmsWitnessSigner(
+          {
+            provider: "gcp",
+            witnessId: "witness-gcp-prod-hsm-enum",
+            keyVersionName: validKeyVersionName,
+            expectedKeyFingerprint: testFingerprint,
+          },
+          makeMockClient(2),
+        );
+        await prodHsmEnum.initialize();
+        expect(prodHsmEnum.getState()).toBe("READY");
+
+        // 2. Production + SOFTWARE: rejected
+        const prodSoftware = new GcpKmsWitnessSigner(
+          {
+            provider: "gcp",
+            witnessId: "witness-gcp-prod-sw",
+            keyVersionName: validKeyVersionName,
+            expectedKeyFingerprint: testFingerprint,
+          },
+          makeMockClient("SOFTWARE"),
+        );
+        await expect(prodSoftware.initialize()).rejects.toThrow(KmsKeyValidationError);
+        expect(prodSoftware.getState()).toBe("FAILED");
+
+        // 3. Production + allowSoftwareInSandbox override: rejected at construction
+        expect(() => {
+          new GcpKmsWitnessSigner(
+            {
+              provider: "gcp",
+              witnessId: "witness-gcp-prod-override",
+              keyVersionName: validKeyVersionName,
+              expectedKeyFingerprint: testFingerprint,
+              allowSoftwareInSandbox: true,
+            },
+            makeMockClient("SOFTWARE"),
+          );
+        }).toThrow(KmsConfigurationError);
+
+        // 4. Non-production + SOFTWARE without explicit override: rejected
+        process.env.NODE_ENV = "test";
+        const nonProdSwNoOverride = new GcpKmsWitnessSigner(
+          {
+            provider: "gcp",
+            witnessId: "witness-gcp-test-sw-no-override",
+            keyVersionName: validKeyVersionName,
+          },
+          makeMockClient("SOFTWARE"),
+        );
+        await expect(nonProdSwNoOverride.initialize()).rejects.toThrow(KmsKeyValidationError);
+        expect(nonProdSwNoOverride.getState()).toBe("FAILED");
+
+        // 5. Non-production + SOFTWARE with explicit override: accepted
+        const nonProdSwOverride = new GcpKmsWitnessSigner(
+          {
+            provider: "gcp",
+            witnessId: "witness-gcp-test-sw-override",
+            keyVersionName: validKeyVersionName,
+            allowSoftwareInSandbox: true,
+          },
+          makeMockClient(1),
+        );
+        await nonProdSwOverride.initialize();
+        expect(nonProdSwOverride.getState()).toBe("READY");
+
+        // 6. EXTERNAL, EXTERNAL_VPC, and unknown protection levels: always rejected
+        for (const badLevel of ["EXTERNAL", "EXTERNAL_VPC", "PROTECTION_LEVEL_UNSPECIFIED", 0, 3, 4, "UNKNOWN", undefined]) {
+          const badSigner = new GcpKmsWitnessSigner(
+            {
+              provider: "gcp",
+              witnessId: "witness-gcp-bad-level",
+              keyVersionName: validKeyVersionName,
+              allowSoftwareInSandbox: true,
+            },
+            makeMockClient(badLevel),
+          );
+          await expect(badSigner.initialize()).rejects.toThrow(KmsKeyValidationError);
+        }
+      } finally {
+        process.env.NODE_ENV = origEnv;
+      }
     });
 
     it("rejects public key when CRC32C checksum does not match", async () => {
@@ -675,7 +832,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS Witness Signer Suite (FN-SEC-01)", 
           {
             name: validKeyVersionName,
             state: "ENABLED",
-            protectionLevel: "SOFTWARE",
+            protectionLevel: "HSM",
             algorithm: "EC_SIGN_ED25519",
           },
         ],
@@ -710,7 +867,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS Witness Signer Suite (FN-SEC-01)", 
 
       const mockClient: any = {
         getCryptoKeyVersion: async () => [
-          { name: validKeyVersionName, state: "ENABLED", protectionLevel: "SOFTWARE", algorithm: "EC_SIGN_ED25519" },
+          { name: validKeyVersionName, state: "ENABLED", protectionLevel: "HSM", algorithm: "EC_SIGN_ED25519" },
         ],
         getPublicKey: async () => [
           { name: validKeyVersionName, algorithm: "EC_SIGN_ED25519", pem: testSpkiPem, pemCrc32c: { value: validCrc } },
@@ -748,7 +905,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS Witness Signer Suite (FN-SEC-01)", 
 
       const mockClient: any = {
         getCryptoKeyVersion: async () => [
-          { name: validKeyVersionName, state: "ENABLED", protectionLevel: "SOFTWARE", algorithm: "EC_SIGN_ED25519" },
+          { name: validKeyVersionName, state: "ENABLED", protectionLevel: "HSM", algorithm: "EC_SIGN_ED25519" },
         ],
         getPublicKey: async () => [
           { name: validKeyVersionName, algorithm: "EC_SIGN_ED25519", pem: testSpkiPem, pemCrc32c: { value: validCrc } },
@@ -782,7 +939,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS Witness Signer Suite (FN-SEC-01)", 
 
       const mockClient: any = {
         getCryptoKeyVersion: async () => [
-          { name: validKeyVersionName, state: "ENABLED", protectionLevel: "SOFTWARE", algorithm: "EC_SIGN_ED25519" },
+          { name: validKeyVersionName, state: "ENABLED", protectionLevel: "HSM", algorithm: "EC_SIGN_ED25519" },
         ],
         getPublicKey: async () => [
           { name: validKeyVersionName, algorithm: "EC_SIGN_ED25519", pem: testSpkiPem, pemCrc32c: { value: validCrc } },
@@ -808,6 +965,398 @@ describe("Milestone 13-D Phase D2: Cloud KMS Witness Signer Suite (FN-SEC-01)", 
       await signer.initialize();
       await expect(signer.signReceipt("preimage", 1)).rejects.toThrow(WitnessUnavailableError);
       expect(signCalls).toBe(1); // Zero retries
+    });
+
+    it("allows AWS initialization budget > 2500ms up to 8000ms HARD_MAX while keeping signing RPC capped at 2500ms", async () => {
+      let signTimeoutSeen = 0;
+      let destroyed = false;
+      const validSpkiDer = Buffer.concat([ED25519_SPKI_HEADER, testRawKeyBytes]);
+      const slowAwareAwsClient: any = {
+        send: async (cmd: any, opts: any) => {
+          if (cmd.constructor.name === "GetPublicKeyCommand") {
+            expect(opts?.abortSignal).toBeInstanceOf(AbortSignal);
+            expect(opts?.abortSignal?.aborted).toBe(false);
+            return {
+              KeySpec: "ECC_NIST_EDWARDS25519",
+              PublicKey: new Uint8Array(validSpkiDer),
+            };
+          }
+          // SignCommand: capture that per-attempt abort fires at ~2500ms even with totalTimeoutMs: 8000
+          const signStart = performance.now();
+          await new Promise((_resolve, reject) => {
+            opts?.abortSignal?.addEventListener("abort", () => {
+              signTimeoutSeen = performance.now() - signStart;
+              const err: any = new Error("Sign aborted at per-attempt deadline");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+        },
+        destroy: () => {
+          destroyed = true;
+        },
+      };
+
+      // 1. totalTimeoutMs > 8000ms rejected by HARD_MAX_TIMEOUT_MS
+      expect(() => {
+        new AwsKmsWitnessSigner(
+          {
+            provider: "aws",
+            witnessId: "witness-aws-over-hard-max",
+            keyId: "arn:aws:kms:us-east-1:123456789012:key/test",
+            region: "us-east-1",
+            totalTimeoutMs: 8001,
+          },
+          slowAwareAwsClient,
+        );
+      }).toThrow(KmsConfigurationError);
+
+      // 2. totalTimeoutMs = 8000ms initializes and keeps signing RPC capped at 2500ms
+      const signer = new AwsKmsWitnessSigner(
+        {
+          provider: "aws",
+          witnessId: "witness-aws-8000-budget",
+          keyId: "arn:aws:kms:us-east-1:123456789012:key/test",
+          region: "us-east-1",
+          totalTimeoutMs: 8000,
+          maxRetries: 0,
+        },
+        slowAwareAwsClient,
+      );
+
+      await signer.initialize();
+      expect(signer.getState()).toBe("READY");
+
+      await expect(signer.signReceipt("preimage", 1)).rejects.toThrow(WitnessUnavailableError);
+      expect(signTimeoutSeen).toBeGreaterThanOrEqual(2400);
+      expect(signTimeoutSeen).toBeLessThan(3200);
+
+      await signer.close();
+      expect(destroyed).toBe(true);
+      expect(signer.getState()).toBe("CLOSED");
+    }, 6000);
+
+    it("fails closed on AWS initialization timeout and cleans up cleanly on close", async () => {
+      let aborted = false;
+      let destroyed = false;
+      const hangingAwsClient: any = {
+        send: (_cmd: any, opts: any) =>
+          new Promise((_resolve, reject) => {
+            opts?.abortSignal?.addEventListener("abort", () => {
+              aborted = true;
+              const err: any = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          }),
+        destroy: () => {
+          destroyed = true;
+        },
+      };
+
+      const signer = new AwsKmsWitnessSigner(
+        {
+          provider: "aws",
+          witnessId: "witness-aws-init-expire",
+          keyId: "arn:aws:kms:us-east-1:123456789012:key/test",
+          region: "us-east-1",
+          totalTimeoutMs: 500,
+        },
+        hangingAwsClient,
+      );
+
+      let caught: any;
+      try {
+        await signer.initialize();
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(WitnessUnavailableError);
+      expect(caught.reason).toBe("INITIALIZATION_TIMEOUT_EXCEEDED");
+      expect(aborted).toBe(true);
+      expect(signer.getState()).toBe("FAILED");
+
+      await signer.close();
+      expect(destroyed).toBe(true);
+      expect(signer.getState()).toBe("CLOSED");
+    });
+
+    it("enforces initialization timeouts for AWS GetPublicKey, GCP getCryptoKeyVersion, and GCP getPublicKey", async () => {
+      // 1. AWS GetPublicKey timeout via abortSignal
+      let awsAbortTriggered = false;
+      const slowAwsClient: any = {
+        send: (_cmd: any, opts: any) =>
+          new Promise((_resolve, reject) => {
+            opts?.abortSignal?.addEventListener("abort", () => {
+              awsAbortTriggered = true;
+              const err: any = new Error("Request aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          }),
+      };
+
+      const awsTimeoutSigner = new AwsKmsWitnessSigner(
+        {
+          provider: "aws",
+          witnessId: "witness-aws-init-timeout",
+          keyId: "arn:aws:kms:us-east-1:123456789012:key/test",
+          region: "us-east-1",
+          totalTimeoutMs: 500,
+        },
+        slowAwsClient,
+      );
+
+      await expect(awsTimeoutSigner.initialize()).rejects.toThrow(WitnessUnavailableError);
+      expect(awsAbortTriggered).toBe(true);
+      expect(awsTimeoutSigner.getState()).toBe("FAILED");
+
+      // 2. GCP getCryptoKeyVersion timeout
+      let gcpRpc1TimeoutOpt: number | undefined;
+      let gcpRpc1Aborted = false;
+      const slowGcpRpc1Client: any = {
+        getCryptoKeyVersion: (_req: any, opts: any) => {
+          gcpRpc1TimeoutOpt = opts?.timeout;
+          return new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => {
+              gcpRpc1Aborted = true;
+              const err: any = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+        },
+      };
+
+      const gcpTimeoutRpc1 = new GcpKmsWitnessSigner(
+        {
+          provider: "gcp",
+          witnessId: "witness-gcp-rpc1-timeout",
+          keyVersionName: validKeyVersionName,
+          totalTimeoutMs: 500,
+        },
+        slowGcpRpc1Client,
+      );
+
+      await expect(gcpTimeoutRpc1.initialize()).rejects.toThrow(WitnessUnavailableError);
+      expect(gcpRpc1TimeoutOpt).toBe(500);
+      expect(gcpRpc1Aborted).toBe(true);
+
+      // 3. GCP getPublicKey timeout
+      let gcpRpc2TimeoutOpt: number | undefined;
+      let gcpRpc2Aborted = false;
+      const slowGcpRpc2Client: any = {
+        getCryptoKeyVersion: async () => [
+          { name: validKeyVersionName, state: "ENABLED", protectionLevel: "HSM", algorithm: "EC_SIGN_ED25519" },
+        ],
+        getPublicKey: (_req: any, opts: any) => {
+          gcpRpc2TimeoutOpt = opts?.timeout;
+          return new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => {
+              gcpRpc2Aborted = true;
+              const err: any = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+        },
+      };
+
+      const gcpTimeoutRpc2 = new GcpKmsWitnessSigner(
+        {
+          provider: "gcp",
+          witnessId: "witness-gcp-rpc2-timeout",
+          keyVersionName: validKeyVersionName,
+          totalTimeoutMs: 500,
+        },
+        slowGcpRpc2Client,
+      );
+
+      await expect(gcpTimeoutRpc2.initialize()).rejects.toThrow(WitnessUnavailableError);
+      expect(gcpRpc2TimeoutOpt).toBeGreaterThan(0);
+      expect(gcpRpc2TimeoutOpt).toBeLessThanOrEqual(500);
+      expect(gcpRpc2Aborted).toBe(true);
+    });
+
+    it("allows GCP initialization budget > 2500ms up to 8000ms HARD_MAX while keeping signing RPC capped at 2500ms", async () => {
+      const validCrc = calculateCrc32c(Buffer.from(testSpkiPem, "utf8"));
+      let rpc1TimeoutOpt: number | undefined;
+      let rpc2TimeoutOpt: number | undefined;
+      let signTimeoutOpt: number | undefined;
+      let closedCalled = false;
+
+      const mockClient: any = {
+        getCryptoKeyVersion: async (_req: any, opts: any) => {
+          rpc1TimeoutOpt = opts?.timeout;
+          return [
+            { name: validKeyVersionName, state: "ENABLED", protectionLevel: "HSM", algorithm: "EC_SIGN_ED25519" },
+          ];
+        },
+        getPublicKey: async (_req: any, opts: any) => {
+          rpc2TimeoutOpt = opts?.timeout;
+          return [
+            { name: validKeyVersionName, algorithm: "EC_SIGN_ED25519", pem: testSpkiPem, pemCrc32c: { value: validCrc } },
+          ];
+        },
+        asymmetricSign: async (_req: any, opts: any) => {
+          signTimeoutOpt = opts?.timeout;
+          return [{ signature: new Uint8Array(64).fill(0xab) }];
+        },
+        close: async () => {
+          closedCalled = true;
+        },
+      };
+
+      // 1. totalTimeoutMs > 8000ms is rejected by HARD_MAX_TIMEOUT_MS guard
+      expect(() => {
+        new GcpKmsWitnessSigner(
+          {
+            provider: "gcp",
+            witnessId: "witness-gcp-over-hard-max",
+            keyVersionName: validKeyVersionName,
+            totalTimeoutMs: 8001,
+          },
+          mockClient,
+        );
+      }).toThrow(KmsConfigurationError);
+
+      // 2. totalTimeoutMs = 8000ms gives init RPC 1 full 8000ms budget, while signing RPC remains capped at 2500ms
+      const signer = new GcpKmsWitnessSigner(
+        {
+          provider: "gcp",
+          witnessId: "witness-gcp-8000-budget",
+          keyVersionName: validKeyVersionName,
+          totalTimeoutMs: 8000,
+        },
+        mockClient,
+      );
+
+      await signer.initialize();
+      expect(rpc1TimeoutOpt).toBe(8000);
+      expect(rpc2TimeoutOpt).toBeGreaterThan(2500);
+      expect(rpc2TimeoutOpt).toBeLessThanOrEqual(8000);
+
+      const signed = await signer.signReceipt("preimage", 1);
+      expect(signed.signatureHex).toHaveLength(128);
+      expect(signTimeoutOpt).toBe(2500);
+
+      await signer.close();
+      expect(closedCalled).toBe(true);
+      expect(signer.getState()).toBe("CLOSED");
+    });
+
+    it("fails closed when GCP initialization exhausts total budget between RPCs and cleans up on close", async () => {
+      let rpc2Called = false;
+      let closedCalled = false;
+      const slowBetweenRpcsClient: any = {
+        getCryptoKeyVersion: async () => {
+          await new Promise((r) => setTimeout(r, 520));
+          return [
+            { name: validKeyVersionName, state: "ENABLED", protectionLevel: "HSM", algorithm: "EC_SIGN_ED25519" },
+          ];
+        },
+        getPublicKey: async () => {
+          rpc2Called = true;
+          return [];
+        },
+        close: async () => {
+          closedCalled = true;
+        },
+      };
+
+      const signer = new GcpKmsWitnessSigner(
+        {
+          provider: "gcp",
+          witnessId: "witness-gcp-budget-exhausted",
+          keyVersionName: validKeyVersionName,
+          totalTimeoutMs: 500,
+        },
+        slowBetweenRpcsClient,
+      );
+
+      let caught: any;
+      try {
+        await signer.initialize();
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(WitnessUnavailableError);
+      expect(caught.reason).toBe("INITIALIZATION_TIMEOUT_EXCEEDED");
+      expect(rpc2Called).toBe(false);
+      expect(signer.getState()).toBe("FAILED");
+
+      await signer.close();
+      expect(closedCalled).toBe(true);
+      expect(signer.getState()).toBe("CLOSED");
+    });
+
+    it("sanitizes raw provider error messages and sensitive identifiers from WitnessUnavailableError", async () => {
+      const sensitiveMsg =
+        "AccessDenied for arn:aws:kms:us-east-1:123456789012:key/secret at https://internal-kms.corp.local token=ya29.secret_token_xyz";
+      const leakyAwsClient: any = {
+        send: async () => {
+          const err: any = new Error(sensitiveMsg);
+          err.name = "AccessDeniedException";
+          err.$metadata = { httpStatusCode: 403 };
+          throw err;
+        },
+      };
+
+      const awsSigner = new AwsKmsWitnessSigner(
+        {
+          provider: "aws",
+          witnessId: "witness-aws-sanitize",
+          keyId: "arn:aws:kms:us-east-1:123456789012:key/test",
+          region: "us-east-1",
+        },
+        leakyAwsClient,
+      );
+
+      let caughtAws: any;
+      try {
+        await awsSigner.initialize();
+      } catch (e) {
+        caughtAws = e;
+      }
+      expect(caughtAws).toBeInstanceOf(WitnessUnavailableError);
+      expect(caughtAws.message).not.toContain("123456789012");
+      expect(caughtAws.message).not.toContain("arn:aws:kms");
+      expect(caughtAws.message).not.toContain("internal-kms.corp.local");
+      expect(caughtAws.message).not.toContain("ya29.secret_token_xyz");
+      expect(caughtAws.message).toContain("type=AccessDeniedException");
+      expect(caughtAws.message).toContain("status=403");
+      expect(caughtAws.cause).toBeDefined();
+
+      const leakyGcpClient: any = {
+        getCryptoKeyVersion: async () => {
+          const err: any = new Error(
+            "Permission denied on projects/secret-prod-proj/locations/us-central1/keyRings/r/cryptoKeys/k with bearer secret-tok",
+          );
+          err.code = 7;
+          throw err;
+        },
+      };
+
+      const gcpSigner = new GcpKmsWitnessSigner(
+        {
+          provider: "gcp",
+          witnessId: "witness-gcp-sanitize",
+          keyVersionName: validKeyVersionName,
+        },
+        leakyGcpClient,
+      );
+
+      let caughtGcp: any;
+      try {
+        await gcpSigner.initialize();
+      } catch (e) {
+        caughtGcp = e;
+      }
+      expect(caughtGcp).toBeInstanceOf(WitnessUnavailableError);
+      expect(caughtGcp.message).not.toContain("secret-prod-proj");
+      expect(caughtGcp.message).not.toContain("secret-tok");
+      expect(caughtGcp.message).toContain("code=7");
+      expect(caughtGcp.cause).toBeDefined();
     });
   });
 });

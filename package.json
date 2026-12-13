@@ -35,7 +35,8 @@
   },
   "scripts": {
     "clean": "node -e \"const fs = require('node:fs'); fs.rmSync('dist', { recursive: true, force: true });\"",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.cpSync('src/witness/schema.sql','dist/witness/schema.sql');fs.cpSync('src/witness/proto','dist/witness/proto',{recursive:true});\"",
+    "start": "node dist/witness/daemon.js",
     "prepack": "npm run build",
     "test": "vitest run",
     "test:watch": "vitest",

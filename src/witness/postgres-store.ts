@@ -296,15 +296,15 @@ export class PostgresWitnessStore implements MonotonicWitnessAdapter {
    * Registers an epoch in witness_epochs and initializes its per-epoch monotonic sequence.
    * Invariant: Sequences restart at 1 under each new epoch (Strict Per-Epoch Monotonicity).
    */
-  async registerEpoch(epochId: string, epochHeight: number): Promise<void> {
+  async registerEpoch(epochId: string, epochHeight: number, partitionKey?: string): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
     const client = await this.pool.connect();
     try {
       await client.query(
-        `INSERT INTO witness_epochs (epoch_id, epoch_height, created_at_seconds)
-         VALUES ($1, $2, $3)
+        `INSERT INTO witness_epochs (epoch_id, epoch_height, created_at_seconds, partition_key)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT (epoch_id) DO NOTHING`,
-        [epochId, epochHeight, now],
+        [epochId, epochHeight, now, partitionKey ?? null],
       );
       await client.query(`SELECT get_or_create_epoch_sequence($1)`, [epochId]);
     } finally {

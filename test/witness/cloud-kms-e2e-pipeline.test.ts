@@ -52,6 +52,7 @@ import {
 import {
   KmsConfigurationError,
   KmsKeyValidationError,
+  WitnessUnavailableError,
   calculateCrc32c,
   type AwsKmsSignerConfig,
   type GcpKmsSignerConfig,
@@ -300,7 +301,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS E2E Pipeline & Recovery Suite (FN-S
           {
             name: gcpKeyName,
             state: "ENABLED",
-            protectionLevel: "SOFTWARE",
+            protectionLevel: "HSM",
             algorithm: "EC_SIGN_ED25519",
           },
         ],
@@ -985,7 +986,8 @@ describe("Milestone 13-D Phase D2: Cloud KMS E2E Pipeline & Recovery Suite (FN-S
         disabledAwsClient,
       );
 
-      await expect(disabledSigner.initialize()).rejects.toThrow(/AWS KMS initialization failed: Key is disabled/);
+      await expect(disabledSigner.initialize()).rejects.toThrow(WitnessUnavailableError);
+      await expect(disabledSigner.initialize()).rejects.toThrow(/AWS KMS initialization failed \(type=DisabledException\)/);
       expect(disabledSigner.getState()).toBe("FAILED");
 
       // 2. KeyUnavailableException during sign
@@ -1019,7 +1021,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS E2E Pipeline & Recovery Suite (FN-S
 
       await expect(
         unavailableSigner.signReceipt("deadbeef", 1),
-      ).rejects.toThrow(/KMS service temporarily unavailable/);
+      ).rejects.toThrow(/AWS KMS signing failed \[attempt 1\/2\] \(type=KeyUnavailableException\)/);
     });
 
     it("adversarial error code mapping: maps GCP FAILED_PRECONDITION and CRC32C corruption to fail-closed error codes", async () => {
@@ -1034,7 +1036,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS E2E Pipeline & Recovery Suite (FN-S
           {
             name: gcpKeyName,
             state: "DESTROYED",
-            protectionLevel: "SOFTWARE",
+            protectionLevel: "HSM",
             algorithm: "EC_SIGN_ED25519",
           },
         ],
@@ -1067,7 +1069,7 @@ describe("Milestone 13-D Phase D2: Cloud KMS E2E Pipeline & Recovery Suite (FN-S
           {
             name: gcpKeyName,
             state: "ENABLED",
-            protectionLevel: "SOFTWARE",
+            protectionLevel: "HSM",
             algorithm: "EC_SIGN_ED25519",
           },
         ],

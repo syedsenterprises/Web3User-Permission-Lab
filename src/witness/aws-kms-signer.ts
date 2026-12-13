@@ -19,12 +19,34 @@ import {
   KmsConfigurationError,
   KmsKeyValidationError,
   WitnessUnavailableError,
+  DEFAULT_TOTAL_TIMEOUT_MS,
+  HARD_MAX_TIMEOUT_MS,
   MAX_PER_ATTEMPT_DEADLINE_MS,
   BASE_BACKOFF_MS,
   MAX_BACKOFF_MS,
   MIN_REMAINING_BUDGET_FOR_RETRY_MS,
+  sanitizeKmsProviderError,
   extractRawEd25519PublicKey,
 } from "./cloud-kms-signer.js";
+
+/**
+ * Resolves and enforces AWS KMS FIPS endpoint policy fail-closed before any client construction.
+ * In production mode, FIPS is mandatory and explicit `false` is rejected with KmsConfigurationError.
+ */
+export function resolveAwsFipsEndpointSetting(
+  useFipsEndpoint: boolean | undefined,
+  isProduction: boolean = process.env.NODE_ENV === "production",
+): boolean {
+  if (isProduction) {
+    if (useFipsEndpoint === false) {
+      throw new KmsConfigurationError(
+        "SECURITY_VIOLATION: Disabling AWS KMS FIPS endpoint (WITNESS_AWS_USE_FIPS=false / useFipsEndpoint=false) is prohibited in production mode",
+      );
+    }
+    return true;
+  }
+  return useFipsEndpoint ?? false;
+}
 
 export class AwsKmsWitnessSigner extends CloudKmsWitnessSigner<AwsKmsSignerConfig> {
   private client: KMSClient;
@@ -37,9 +59,14 @@ export class AwsKmsWitnessSigner extends CloudKmsWitnessSigner<AwsKmsSignerConfi
       throw new KmsConfigurationError("Invalid region: must be a non-empty AWS region string");
     }
 
+    const resolvedUseFips = resolveAwsFipsEndpointSetting(
+      config.useFipsEndpoint,
+      process.env.NODE_ENV === "production",
+    );
+
     const mergedConfig: AwsKmsSignerConfig = {
       ...config,
-      useFipsEndpoint: config.useFipsEndpoint ?? (process.env.NODE_ENV === "production"),
+      useFipsEndpoint: resolvedUseFips,
     };
 
     super(mergedConfig);
@@ -61,12 +88,21 @@ export class AwsKmsWitnessSigner extends CloudKmsWitnessSigner<AwsKmsSignerConfi
   }
 
   protected override async doInitialize(): Promise<void> {
+    const initDeadline = Math.min(
+      this.config.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS,
+      HARD_MAX_TIMEOUT_MS,
+    );
+    const abortController = new AbortController();
+    const timeoutId = setTimeout(() => abortController.abort(), initDeadline);
+
     try {
       const command = new GetPublicKeyCommand({
         KeyId: this.config.keyId,
       });
 
-      const response = await this.client.send(command);
+      const response = await this.client.send(command, {
+        abortSignal: abortController.signal,
+      });
 
       // Validate KeySpec
       if (response.KeySpec !== "ECC_NIST_EDWARDS25519") {
@@ -89,17 +125,29 @@ export class AwsKmsWitnessSigner extends CloudKmsWitnessSigner<AwsKmsSignerConfi
 
       // Validate fingerprint against expectedKeyFingerprint
       this.validateFingerprint(rawKeyBytes);
-    } catch (err) {
+    } catch (err: any) {
       if (err instanceof KmsKeyValidationError || err instanceof KmsConfigurationError) {
         throw err;
       }
+      const isClientAbort = err?.name === "AbortError" || abortController.signal.aborted;
+      const reason = isClientAbort ? "INITIALIZATION_TIMEOUT_EXCEEDED" : "INITIALIZATION_FAILED";
+      const sanitized = sanitizeKmsProviderError(err);
+      console.error("[AwsKmsWitnessSigner] Initialization failed", {
+        witnessId: this.config.witnessId,
+        reason,
+        code: sanitized.code,
+        type: sanitized.name,
+        httpStatusCode: sanitized.httpStatusCode,
+      });
       throw new WitnessUnavailableError({
-        message: `AWS KMS initialization failed: ${err instanceof Error ? err.message : String(err)}`,
-        reason: "INITIALIZATION_FAILED",
+        message: `AWS KMS initialization failed (${sanitized.summary})`,
+        reason,
         proofOfNonExecution: true,
         retryAttempts: 0,
         cause: err,
       });
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
@@ -183,14 +231,37 @@ export class AwsKmsWitnessSigner extends CloudKmsWitnessSigner<AwsKmsSignerConfi
 
         // All ambiguous or non-retryable outcomes fail closed immediately
         const isClientAbort = err?.name === "AbortError" || abortController.signal.aborted;
+        const isDefinitiveTerminalRejection =
+          !isClientAbort &&
+          (err?.name === "AccessDeniedException" ||
+            err?.name === "DisabledException" ||
+            err?.name === "NotFoundException" ||
+            err?.name === "InvalidKeyUsageException" ||
+            err?.name === "InvalidArnException" ||
+            err?.name === "InvalidGrantTokenException");
+        // Pre-dispatch socket errors, ThrottlingException, and definitive 4xx KMS rejections prove
+        // remote signing did not execute. Ambiguous timeouts (AbortError) and 5xx server faults
+        // (KMSInternalException, KeyUnavailableException) keep proofOfNonExecution = false.
+        const proofOfNonExecution = isPreDispatchSocketError || isThrottling || isDefinitiveTerminalRejection;
+
         const reason = isClientAbort
           ? "ATTEMPT_TIMEOUT_EXCEEDED"
           : (err?.name || "AWS_KMS_SIGN_FAILED");
+        const sanitized = sanitizeKmsProviderError(err);
+        console.error("[AwsKmsWitnessSigner] Signing failed", {
+          witnessId: this.config.witnessId,
+          attempt,
+          maxAttempts: maxRetries + 1,
+          reason,
+          code: sanitized.code,
+          type: sanitized.name,
+          httpStatusCode: sanitized.httpStatusCode,
+        });
 
         throw new WitnessUnavailableError({
-          message: `AWS KMS signing failed [attempt ${attempt}/${maxRetries + 1}]: ${err?.message || String(err)}`,
+          message: `AWS KMS signing failed [attempt ${attempt}/${maxRetries + 1}] (${sanitized.summary})`,
           reason,
-          proofOfNonExecution: isPreDispatchSocketError,
+          proofOfNonExecution,
           retryAttempts: attempt,
           cause: err,
         });

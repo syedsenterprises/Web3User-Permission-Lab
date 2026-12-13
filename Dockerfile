@@ -32,3 +32,23 @@ RUN npm run build \
 # Real etcd tests (**/*.real.test.ts) require native Windows executables (.tmp/)
 # and are excluded from the Linux container verification.
 CMD ["sh", "-c", "npx vitest run --exclude \"**/*.real.test.ts\" && npx tsx examples/basic-authorization.ts && npm run demo:persistent-replay -- --verify && npm pack --dry-run --json"]
+
+# Stage 2: Dedicated non-root production-style Witness daemon runtime target
+FROM node:26.11.1-bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN npm install --global npm@11.20.0
+
+WORKDIR /workspace
+RUN chown -R node:node /workspace
+USER node
+
+COPY --chown=node:node package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+COPY --chown=node:node --from=verify /workspace/dist ./dist
+COPY --chown=node:node src/witness/migrations ./dist/witness/migrations
+
+CMD ["node", "dist/witness/daemon.js"]

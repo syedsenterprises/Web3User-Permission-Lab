@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { createHash } from "node:crypto";
 import pg from "pg";
 import fs from "node:fs";
 import os from "node:os";
@@ -655,5 +656,158 @@ describe("Milestone 13-D Stage 2-B.2 Step 5: SnapshotManager Integration Suite",
     ]);
     expect(c1.purgedDbRecords + c2.purgedDbRecords).toBe(1);
     expect(fs.existsSync(snap2.storageUri)).toBe(true);
+  });
+
+  it("F-STEP5-01: rejects invalid epochState and invalid epochHeight even with recomputed integrity hashes", async () => {
+    const r1 = await store.applyEntry(
+      buildEntry({
+        epochId: "ep-blk12-1",
+        appLogIndex: 1n,
+        commandType: "EPOCH_INITIALIZE",
+        payload: { epochId: "ep-blk12-1", epochHeight: 1, sequenceFloor: 0n, createdSeconds: 1700000000 },
+        proposalId: "p-blk12-1",
+      })
+    );
+    const snap = await manager.createAndPublishSnapshot(r1.state);
+
+    const buildTampered = (patch: Record<string, unknown>) => {
+      const serialized = serializeApplicationStateSnapshot(r1.state, 2);
+      const parsed = JSON.parse(serialized.bytes.toString("utf8"));
+      const tamperedManifest = { ...parsed.manifest, ...patch };
+      const integrityHash = computeCanonicalPayloadHash(tamperedManifest, 2);
+      const bytes = Buffer.from(
+        JSON.stringify({ manifest: tamperedManifest, integrityHash }),
+        "utf8"
+      );
+      const sha256Hex = createHash("sha256").update(bytes).digest("hex");
+      return { bytes, sha256Hex, byteSize: BigInt(bytes.byteLength) };
+    };
+
+    const badState = buildTampered({ epochState: "CORRUPT_STATE" });
+    expect(() =>
+      verifyAndDeserializeSnapshot(badState.bytes, {
+        ...snap,
+        snapshotHash: badState.sha256Hex,
+        byteSize: badState.byteSize,
+      })
+    ).toThrow(SnapshotIntegrityError);
+
+    for (const badHeight of [-1, 1.5, "1", null]) {
+      const badH = buildTampered({ epochHeight: badHeight });
+      expect(() =>
+        verifyAndDeserializeSnapshot(badH.bytes, {
+          ...snap,
+          snapshotHash: badH.sha256Hex,
+          byteSize: badH.byteSize,
+        })
+      ).toThrow(SnapshotIntegrityError);
+    }
+
+    expect(() => buildTampered({ epochHeight: Number.MAX_SAFE_INTEGER + 1 })).toThrow(
+      /UNSAFE_INTEGER_USE_BIGINT/
+    );
+  });
+
+  it("F-STEP5-03: rejects symlink escape outside configured rootDir", async (ctx) => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "w3u-blk12-outside-"));
+    const linkPath = path.join(tmpDir, "escape-link");
+    try {
+      fs.symlinkSync(outsideDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+    } catch (err: any) {
+      if (err?.code === "EPERM" || err?.code === "EACCES") {
+        ctx.skip();
+        return;
+      }
+      throw err;
+    }
+
+    const escapedTarget = path.join(linkPath, "epoch-1", "snap-1.snap");
+    await expect(
+      posixBackend.putAndVerify(escapedTarget, Buffer.from("x"), "0".repeat(64))
+    ).rejects.toThrow(/Symlink traversal rejected|PATH_TRAVERSAL_REJECTED/);
+  });
+
+  it("F-STEP5-04: cleanupSnapshots propagates non-ENOENT storage.delete errors without deleting DB row, and loadAndVerifyStrict rejects STAGED row", async () => {
+    const r1 = await store.applyEntry(
+      buildEntry({
+        epochId: "ep-blk12-2",
+        appLogIndex: 1n,
+        commandType: "EPOCH_INITIALIZE",
+        payload: { epochId: "ep-blk12-2", epochHeight: 1, sequenceFloor: 0n, createdSeconds: 1700000000 },
+        proposalId: "p-blk12-2",
+      })
+    );
+    const oldTime = 1_700_000_000;
+    const snap1 = await manager.createAndPublishSnapshot(r1.state, { createdAtSeconds: oldTime });
+
+    const r2 = await store.applyEntry(
+      buildEntry({
+        epochId: "ep-blk12-2",
+        appLogIndex: 2n,
+        commandType: "POLICY_UPDATE",
+        payload: { policyId: "p1", revision: 1, policyHash: "h1", definitionJson: "{}" },
+        proposalId: "p-blk12-2b",
+      })
+    );
+    await expect(
+      manager.createAndPublishSnapshot(r2.state, {
+        createdAtSeconds: oldTime,
+        onAfterStagedInsert: () => {
+          throw new Error("STOP_AT_STAGED");
+        },
+      })
+    ).rejects.toThrow("STOP_AT_STAGED");
+
+    const stagedRes = await pool.query(
+      `SELECT snapshot_id, snapshot_index FROM witness_snapshots WHERE epoch_id = 'ep-blk12-2' AND status = 'STAGED'`
+    );
+    expect(stagedRes.rowCount).toBe(1);
+    const stagedId = String(stagedRes.rows[0].snapshot_id);
+    const stagedIndex = BigInt(stagedRes.rows[0].snapshot_index);
+
+    await expect(
+      manager.loadAndVerifyStrict({
+        ...snap1,
+        snapshotId: stagedId,
+        snapshotIndex: stagedIndex,
+      })
+    ).rejects.toMatchObject({
+      name: "SnapshotIntegrityError",
+      code: "SNAPSHOT_NOT_COMMITTED",
+    });
+
+    const failingBackend = {
+      backendType: posixBackend.backendType,
+      buildUri: posixBackend.buildUri.bind(posixBackend),
+      putAndVerify: posixBackend.putAndVerify.bind(posixBackend),
+      get: posixBackend.get.bind(posixBackend),
+      listObjects: posixBackend.listObjects.bind(posixBackend),
+      delete: async () => {
+        const e: any = new Error("EIO: simulated disk I/O error");
+        e.code = "EIO";
+        throw e;
+      },
+    };
+    const failingManager = new SnapshotManager({
+      pool,
+      storageBackend: failingBackend,
+      workerId: "blk12-fail-delete",
+      cleanupGracePeriodSeconds: 3600,
+    });
+
+    await expect(
+      failingManager.cleanupSnapshots({
+        retainCount: 0,
+        gracePeriodSeconds: 3600,
+        nowSeconds: oldTime + 7200,
+      })
+    ).rejects.toThrow(/EIO/);
+
+    const rowCheck = await pool.query(
+      `SELECT status FROM witness_snapshots WHERE snapshot_id = $1`,
+      [stagedId]
+    );
+    expect(rowCheck.rowCount).toBe(1);
+    expect(rowCheck.rows[0].status).toBe("DELETING");
   });
 });

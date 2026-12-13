@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web3User Engineering Roadmap &amp; Status (2026)</title>
+<meta name="description" content="Web3User Permission Lab engineering roadmap: M0-M13-D milestones, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and open production gates.">
+<link rel="canonical" href="https://web3user.tech/docs/roadmap.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Web3User Engineering Roadmap &amp; Status (2026)">
+<meta property="og:description" content="M0-M13-D milestones, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and open production gates.">
+<meta property="og:url" content="https://web3user.tech/docs/roadmap.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Web3User Engineering Roadmap and Status",
+  "description": "Milestone history, CI verification baselines, Cloud KMS/HSM qualification, and remaining production-readiness blockers.",
+  "url": "https://web3user.tech/docs/roadmap.html",
+  "author": {
+    "@type": "Person",
+    "name": "Syed Shahed",
+    "affiliation": { "@type": "Organization", "name": "Syed's Enterprises", "url": "https://syedsenterprises.org/" }
+  },
+  "publisher": { "@type": "Organization", "name": "Web3User", "url": "https://web3user.tech/" }
+}
+</script>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#111d30;--line:#263752;--text:#eef4ff;--muted:#a7b6cc;--cyan:#71e2d0;--green:#7ce38b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.7 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+a{color:var(--cyan)}.wrap{width:min(920px,calc(100% - 36px));margin:auto;padding:28px 0 64px}
+nav{display:flex;flex-wrap:wrap;gap:16px;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:32px;font-size:.95rem}
+h1{font-size:clamp(1.9rem,4vw,2.8rem);line-height:1.15;margin:0 0 14px}h2{margin:34px 0 10px;font-size:1.45rem;color:#fff}
+p,li,td,th{color:var(--muted)}table{width:100%;border-collapse:collapse;margin:18px 0}th,td{border:1px solid var(--line);padding:10px 12px;text-align:left}th{color:#fff;background:var(--panel)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a href="/">Home</a>
+    <a href="/docs/whitepaper.html">Whitepaper</a>
+    <a href="/docs/roadmap.html">Roadmap</a>
+    <a href="/docs/architecture.html">Architecture</a>
+    <a href="https://blog.web3user.tech/" target="_blank" rel="noopener noreferrer">Engineering Blog</a>
+  </nav>
+  <main>
+    <h1>Web3User Engineering Roadmap &amp; Status</h1>
+    <p>Snapshot (13 December 2026): Stages 5I.63&ndash;5I.67 (sandbox KMS/alerting, Witness daemon, Docker runtime, local <code>kubeadm</code> probes) and M1/M1-DOC-01 are complete. <strong>Restricted non-production beta:</strong> CONDITIONAL GO (Stage A gates required). <strong>Unrestricted production:</strong> NO-GO (current engineering focus: <code>BLK-05</code> cross-store DR validation, <strong>NOT YET VALIDATED END-TO-END</strong>).</p>
+    <h2>Milestone &amp; Workstream Summary</h2>
+    <table>
+      <thead><tr><th>Workstream</th><th>Status</th><th>Verification</th></tr></thead>
+      <tbody>
+        <tr><td>M0&ndash;M13-C.1 Core SDK &amp; SQLite Governance</td><td>Accepted</td><td>Deterministic ERC-20 evaluator, Ed25519 V3, SQLite WAL replay protection</td></tr>
+        <tr><td>FN-SEC-01 &amp; Stages 5I.63&ndash;5I.64 Cloud KMS</td><td>Verified in Sandbox</td><td>Live sandbox AWS KMS &amp; GCP Cloud KMS Ed25519 signing (least-privilege IAM &amp; GCP HSM prod gates open)</td></tr>
+        <tr><td>M13-D Stages 2-B.1 &ndash; 2-B.3 &amp; M1 Hardening</td><td>Verified Locally</td><td>Persistent state machine, snapshot metadata/symlink hardening, 3-node etcd test harness, S3 mocked adapter</td></tr>
+        <tr><td>BLK-02 Revocation Freshness Worker</td><td>Implemented &amp; CI-Verified</td><td>PostgreSQL-authoritative freshness with fail-closed enforcement (pending prod activation)</td></tr>
+        <tr><td>Stages 5I.65&ndash;5I.67 Daemon, Alerting &amp; K8s Probes</td><td>Verified (Local/Sandbox)</td><td>Witness daemon, Docker runtime, local kubeadm probes (local signer), Discord sandbox alert delivery</td></tr>
+        <tr><td>M1-DOC-01 Operations &amp; DR Alignment</td><td>Completed &amp; Frozen</td><td>Core SDK vs. Witness architecture boundaries, recovery hard-stops, and cross-store DR framework</td></tr>
+        <tr><td>BLK-04 &ndash; BLK-12 Production Gates</td><td>Open / Partial (NO-GO)</td><td>BLK-05 cross-store DR (NOT YET VALIDATED E2E), air-gapped ceremony, PG/etcd HA, live S3/GCS, 24h baseline, external audit</td></tr>
+      </tbody>
+    </table>
+    <h2>Documents &amp; Next Steps</h2>
+    <ul>
+      <li><a href="/assets/web3user-engineering-roadmap-2026-11-29.pdf" target="_blank" rel="noopener noreferrer">Download Engineering Roadmap (PDF)</a></li>
+      <li><a href="/docs/whitepaper.html">Read Technical Whitepaper</a></li>
+    </ul>
+  </main>
+</div>
+</body>
+</html>

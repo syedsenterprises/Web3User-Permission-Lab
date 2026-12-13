@@ -142,7 +142,7 @@ The project is on `main` with milestones M0–M13-C.1, **FN-SEC-01 (Cloud KMS/HS
 |---|---|---|
 | `BLK-01` | Uncommitted Stage 2-B.2 / diverged `main` | **Closed** (PR #2 merged on `main` at `b0c6bf5`) |
 | `BLK-02` | Revocation 30s freshness, background sync | **Implemented & CI-Verified** (`dc19ab8`, `616d457`; PG-authoritative worker, per-process monotonic freshness, fail-closed, optional etcd watch + PG fallback, migration/rollback tested, 1003/1009 local & CI/CodeQL passing; pending production activation) |
-| `BLK-03` | Live AWS/GCP KMS validation | **Open** |
+| `BLK-03` | Live AWS/GCP KMS validation | **Stages 1–4 Complete & Audited (Stage 5 Open)** — GCP production HSM enforcement, sandbox `SOFTWARE` opt-in, AWS/GCP init timeouts, error sanitization, `docs/OPERATIONS.md` sync, and opt-in `cloud-kms-live.real.test.ts` harness completed (`1,006` passed, `8` skipped across `56` files) and independently audited (0 Critical/High; 2 Low deferred). Live AWS/GCP compatibility & HSM behavior remain unverified until Stage 5. |
 | `BLK-04` | Air-gapped backup key ceremony, Safes A/B | **Open** |
 | `BLK-05` | Cross-store DR drills, measured RPO/RTO | **Open** |
 | `BLK-06` | Postgres HA, SSL/TLS, least-privilege roles, PITR | **Open** |

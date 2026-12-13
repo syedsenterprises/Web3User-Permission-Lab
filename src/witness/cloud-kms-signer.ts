@@ -93,6 +93,61 @@ export class WitnessUnavailableError extends WitnessSignerError {
 
 export const KmsSignerUnavailableError = WitnessUnavailableError;
 
+/**
+ * Extracts only safe, non-sensitive diagnostic identifiers from a provider error
+ * so that raw provider messages, ARNs, URLs, account/project IDs, tokens, and
+ * request metadata are never exposed in WitnessUnavailableError or gRPC responses.
+ */
+export function sanitizeKmsProviderError(err: unknown): {
+  summary: string;
+  name?: string;
+  code?: string;
+  httpStatusCode?: number;
+} {
+  if (!err || typeof err !== "object") {
+    return { summary: "provider error" };
+  }
+
+  const record = err as Record<string, unknown>;
+  const safeParts: string[] = [];
+
+  let safeName: string | undefined;
+  if (typeof record.name === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(record.name)) {
+    safeName = record.name;
+    safeParts.push(`type=${safeName}`);
+  }
+
+  let safeCode: string | undefined;
+  if (typeof record.code === "number" && Number.isInteger(record.code)) {
+    safeCode = String(record.code);
+    safeParts.push(`code=${safeCode}`);
+  } else if (typeof record.code === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(record.code)) {
+    safeCode = record.code;
+    safeParts.push(`code=${safeCode}`);
+  }
+
+  let httpStatusCode: number | undefined;
+  const metadata = record.$metadata as Record<string, unknown> | undefined;
+  if (
+    metadata &&
+    typeof metadata === "object" &&
+    typeof metadata.httpStatusCode === "number" &&
+    Number.isInteger(metadata.httpStatusCode) &&
+    metadata.httpStatusCode >= 100 &&
+    metadata.httpStatusCode <= 599
+  ) {
+    httpStatusCode = metadata.httpStatusCode;
+    safeParts.push(`status=${httpStatusCode}`);
+  }
+
+  return {
+    summary: safeParts.length > 0 ? safeParts.join(", ") : "provider error",
+    name: safeName,
+    code: safeCode,
+    httpStatusCode,
+  };
+}
+
 // ============================================================================
 // Configuration Interfaces
 // ============================================================================
@@ -119,6 +174,7 @@ export interface AwsKmsSignerConfig extends BaseCloudKmsSignerConfig {
 export interface GcpKmsSignerConfig extends BaseCloudKmsSignerConfig {
   provider: "gcp";
   keyVersionName: string;          // projects/*/locations/*/keyRings/*/cryptoKeys/*/cryptoKeyVersions/*
+  allowSoftwareInSandbox?: boolean; // Default: false; strictly prohibited when NODE_ENV === "production"
 }
 
 export type CloudKmsSignerConfig = AwsKmsSignerConfig | GcpKmsSignerConfig;

@@ -1,0 +1,19 @@
+# Web3User Permission Lab
+
+> Enterprise off-chain transaction authorization SDK for Node.js featuring deterministic ALLOW/DENY/UNKNOWN policy evaluation, single-use replay protection, cumulative UTC budgets, hardware-backed Cloud KMS/HSM Ed25519 signers, and monotonic witness infrastructure.
+
+- Canonical Site: https://web3user.tech/
+- Engineering Blog: https://blog.web3user.tech/
+- Parent Organization: Syed's Enterprises (https://syedsenterprises.org/)
+
+## Core Documentation
+- [Technical Whitepaper (HTML)](https://web3user.tech/docs/whitepaper.html): Architecture, threat model, canonical transaction/policy binding, and Ed25519 V3 authorization lifecycle.
+- [Engineering Roadmap & Status (HTML)](https://web3user.tech/docs/roadmap.html): Milestone M0-M13-D status, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and production-readiness blockers.
+- [System Architecture & Mindmap (HTML)](https://web3user.tech/docs/architecture.html): Subsystem inventory, SQLite WAL + PostgreSQL + etcd witness layers, and scope boundaries.
+
+## Key Capabilities & Scope
+- Language & Runtime: TypeScript on Node.js (>= 22.13.0)
+- Supported Action Scope: ERC-20 `transfer(address,uint256)` (`0xa9059cbb`) with strict 68-byte calldata validation
+- Decision Model: Deterministic `ALLOW` / `DENY` / `UNKNOWN`
+- Persistence & Consensus: SQLite WAL local engine, PostgreSQL durable witness daemon (`src/witness/daemon.ts`, gRPC mTLS, `/healthz`, `/readyz`, `/metrics`), single-node & 3-node etcd test harness, and Cloud KMS/HSM signing adapters (AWS KMS & GCP Cloud KMS)
+- Verification & Status (13 December 2026): Stages 5I.63–5I.67 (sandbox AWS/GCP KMS & Discord alerting; local Docker runtime & `kubeadm` probes) and M1/M1-DOC-01 complete. Restricted non-production beta: CONDITIONAL GO (Stage A gates). Unrestricted production: NO-GO (current focus: BLK-05 cross-store DR, NOT YET VALIDATED END-TO-END). Informational preview and client-side evaluator demo only.
