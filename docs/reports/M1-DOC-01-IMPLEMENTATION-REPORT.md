@@ -1,9 +1,9 @@
 # Web3User M1-DOC-01 — Operations Guide Architecture & DR Alignment Report
 
-**Date:** 2026-12-13  
-**Repository:** `C:\Users\syeds\Projects\Web3User`  
-**Branch:** `main`  
-**HEAD:** `4c0f58803418a17c822535f66cde96a083ece4b1`  
+**Date:** 2026-12-13
+**Repository:** `C:\Users\syeds\Projects\Web3User`
+**Branch:** `main`
+**HEAD:** `4c0f58803418a17c822535f66cde96a083ece4b1`
 **Authorized Target Modified:** `docs/OPERATIONS.md` (`+133 / -8` lines)
 
 ---
