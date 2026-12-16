@@ -1,0 +1,15 @@
+# Perf: Workers static assets send a strong ETag, which blocks Cloudflare
+# edge compression (brotli/gzip). Detach ETag on text assets so HTML/CSS/JS
+# compress; HTML keeps must-revalidate so status content stays fresh.
+/css/*
+  ! ETag
+  ! Cache-Control
+  Cache-Control: public, max-age=86400
+/js/*
+  ! ETag
+  ! Cache-Control
+  Cache-Control: public, max-age=86400
+/
+  ! ETag
+/docs/*
+  ! ETag
