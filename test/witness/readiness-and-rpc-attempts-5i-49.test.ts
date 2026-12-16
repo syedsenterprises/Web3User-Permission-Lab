@@ -29,7 +29,7 @@ function httpGetJson(port: number, urlPath: string): Promise<{ status: number; b
 
 const PG_URL =
   process.env.DATABASE_URL ||
-  "postgres://postgres:postgres@127.0.0.1:5432/postgres";
+  `postgres://${process.env.PGUSER || "postgres"}:${process.env.PGPASSWORD || "postgres"}@${process.env.PGHOST || "127.0.0.1"}:${process.env.PGPORT || 5432}/postgres`;
 
 async function createIsolatedSchemaPool(tag: string) {
   const schemaName = `p49_${tag}_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
