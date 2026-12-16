@@ -29,6 +29,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      # Tester needs the verify stage (full source + devDeps); the final
+      # runtime stage ships only dist/ and has no test files or vitest.
+      target: verify
     depends_on:
       postgres:
         condition: service_healthy

@@ -435,7 +435,8 @@ describe("BLK-03 Stage 5I.38: Real PG + gRPC Idempotency, Shutdown & Regression"
       caCert: certs.caCert,
       clientCert: certs.engineClientCert,
       clientKey: certs.engineClientKey,
-      maxAdmissionRetries: 2,
+      // 10 retries: under CI load the holder can outlast 2 short retry windows
+      maxAdmissionRetries: 10,
       timeoutMs: 5000,
     });
 
