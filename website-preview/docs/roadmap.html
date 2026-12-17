@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="Syed Shahed">
+<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <title>Web3User Engineering Roadmap &amp; Status (2026)</title>
 <meta name="description" content="Web3User Permission Lab engineering roadmap: M0-M13-D milestones, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and open production gates.">
 <link rel="canonical" href="https://web3user.tech/docs/roadmap">
@@ -10,21 +12,136 @@
 <meta property="og:title" content="Web3User Engineering Roadmap &amp; Status (2026)">
 <meta property="og:description" content="M0-M13-D milestones, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and open production gates.">
 <meta property="og:url" content="https://web3user.tech/docs/roadmap">
+<meta property="og:site_name" content="Web3User">
+<meta property="og:locale" content="en_IN">
 <meta property="og:image" content="https://web3user.tech/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Web3User Permission Lab — off-chain permission and authorization governance">
+<meta property="article:author" content="Syed Shahed">
+<meta property="article:modified_time" content="2026-12-17">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Web3User Engineering Roadmap &amp; Status (2026)">
+<meta name="twitter:description" content="M0-M13-D milestones, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and open production gates.">
+<meta name="twitter:image" content="https://web3user.tech/og-card.png">
+<meta name="twitter:image:alt" content="Web3User Permission Lab">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
-  "@type": "TechArticle",
-  "headline": "Web3User Engineering Roadmap and Status",
-  "description": "Milestone history, CI verification baselines, Cloud KMS/HSM qualification, and remaining production-readiness blockers.",
-  "url": "https://web3user.tech/docs/roadmap",
-  "author": {
-    "@type": "Person",
-    "name": "Syed Shahed",
-    "affiliation": { "@type": "Organization", "name": "Syed's Enterprises", "url": "https://syedsenterprises.org/" }
-  },
-  "publisher": { "@type": "Organization", "name": "Web3User", "url": "https://web3user.tech/", "logo": "https://web3user.tech/favicon.svg" }
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "headline": "Web3User Engineering Roadmap and Status",
+      "description": "Milestone history, CI verification baselines, Cloud KMS/HSM qualification, and remaining production-readiness blockers.",
+      "url": "https://web3user.tech/docs/roadmap",
+      "author": {
+        "@id": "https://web3user.tech/#author"
+      },
+      "publisher": {
+        "@id": "https://web3user.tech/#organization"
+      },
+      "@id": "https://web3user.tech/docs/roadmap#article",
+      "mainEntityOfPage": {
+        "@type": "WebPage",
+        "@id": "https://web3user.tech/docs/roadmap#webpage"
+      },
+      "inLanguage": "en",
+      "dateModified": "2026-12-17",
+      "image": {
+        "@type": "ImageObject",
+        "url": "https://web3user.tech/og-card.png",
+        "width": 1200,
+        "height": 630
+      },
+      "isPartOf": {
+        "@id": "https://web3user.tech/#website"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://web3user.tech/docs/roadmap#faq",
+      "url": "https://web3user.tech/docs/roadmap",
+      "inLanguage": "en",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What is the current Web3User status?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "As of 13 December 2026, Stages 5I.63-5I.67 and M1/M1-DOC-01 are complete. Restricted non-production beta is CONDITIONAL GO subject to Stage A gates; unrestricted production is NO-GO, and Web3User is assessed at 21% production-ready."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What blocks Web3User production use?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open gates include BLK-05 cross-store disaster-recovery validation (not yet validated end-to-end), air-gapped backup-key ceremony, production PostgreSQL/etcd high availability, live S3/GCS validation, a 24-hour operational baseline, and an independent commercial security audit."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What is the next engineering focus?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The current focus is BLK-05 cross-store DR validation across SQLite, PostgreSQL, etcd, and snapshots."
+          }
+        }
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://web3user.tech/docs/roadmap#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Web3User",
+          "item": "https://web3user.tech/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Engineering Roadmap & Status",
+          "item": "https://web3user.tech/docs/roadmap"
+        }
+      ]
+    },
+    {
+      "@type": "Organization",
+      "@id": "https://web3user.tech/#organization",
+      "name": "Web3User",
+      "url": "https://web3user.tech/",
+      "logo": {
+        "@type": "ImageObject",
+        "url": "https://web3user.tech/favicon.svg"
+      },
+      "sameAs": [
+        "https://github.com/syedsenterprises/Web3User-Permission-Lab",
+        "https://blog.web3user.tech/",
+        "https://syedsenterprises.org/"
+      ],
+      "founder": {
+        "@id": "https://web3user.tech/#author"
+      }
+    },
+    {
+      "@type": "Person",
+      "@id": "https://web3user.tech/#author",
+      "name": "Syed Shahed",
+      "url": "https://syedsenterprises.org/",
+      "sameAs": [
+        "https://github.com/syedsenterprises"
+      ],
+      "affiliation": {
+        "@type": "Organization",
+        "@id": "https://web3user.tech/#organization",
+        "name": "Syed's Enterprises",
+        "url": "https://syedsenterprises.org/"
+      }
+    }
+  ]
 }
 </script>
 <style>
@@ -38,7 +155,7 @@ p,li,td,th{color:var(--muted)}table{width:100%;border-collapse:collapse;margin:1
 </head>
 <body>
 <div class="wrap">
-  <nav>
+  <nav aria-label="Breadcrumb">
     <a href="/">Home</a>
     <a href="/docs/whitepaper">Whitepaper</a>
     <a href="/docs/roadmap">Roadmap</a>
@@ -47,6 +164,7 @@ p,li,td,th{color:var(--muted)}table{width:100%;border-collapse:collapse;margin:1
   </nav>
   <main>
     <h1>Web3User Engineering Roadmap &amp; Status</h1>
+    <p style="font-size:.92rem">By <a href="https://syedsenterprises.org/" target="_blank" rel="noopener noreferrer">Syed Shahed</a>, Syed's Enterprises &middot; Last updated 17 December 2026 &middot; Status: 21% production-ready, unrestricted production NO-GO (no independent security audit yet).</p>
     <p>Snapshot (13 December 2026): Stages 5I.63&ndash;5I.67 (sandbox KMS/alerting, Witness daemon, Docker runtime, local <code>kubeadm</code> probes) and M1/M1-DOC-01 are complete. <strong>Restricted non-production beta:</strong> CONDITIONAL GO (Stage A gates required). <strong>Unrestricted production:</strong> NO-GO (current engineering focus: <code>BLK-05</code> cross-store DR validation, <strong>NOT YET VALIDATED END-TO-END</strong>).</p>
     <h2>Milestone &amp; Workstream Summary</h2>
     <table>
@@ -65,6 +183,22 @@ p,li,td,th{color:var(--muted)}table{width:100%;border-collapse:collapse;margin:1
     <ul>
       <li><a href="/assets/web3user-engineering-roadmap-2026-11-29.pdf" target="_blank" rel="noopener noreferrer">Download Engineering Roadmap (PDF)</a></li>
       <li><a href="/docs/whitepaper">Read Technical Whitepaper</a></li>
+    </ul>
+    <h2>Frequently Asked Questions</h2>
+    <h3>What is the current Web3User status?</h3>
+    <p>As of 13 December 2026, Stages 5I.63-5I.67 and M1/M1-DOC-01 are complete. Restricted non-production beta is CONDITIONAL GO subject to Stage A gates; unrestricted production is NO-GO, and Web3User is assessed at 21% production-ready.</p>
+    <h3>What blocks Web3User production use?</h3>
+    <p>Open gates include BLK-05 cross-store disaster-recovery validation (not yet validated end-to-end), air-gapped backup-key ceremony, production PostgreSQL/etcd high availability, live S3/GCS validation, a 24-hour operational baseline, and an independent commercial security audit.</p>
+    <h3>What is the next engineering focus?</h3>
+    <p>The current focus is BLK-05 cross-store DR validation across SQLite, PostgreSQL, etcd, and snapshots.</p>
+    <h2>Related Resources</h2>
+    <ul>
+      <li><a href="/">Web3User Permission Lab home and policy evaluator demo</a></li>
+      <li><a href="/docs/whitepaper">Technical whitepaper</a></li>
+      <li><a href="/docs/roadmap">Engineering roadmap and status</a></li>
+      <li><a href="/docs/architecture">System architecture</a></li>
+      <li><a href="https://blog.web3user.tech/" target="_blank" rel="noopener noreferrer">Web3User engineering blog</a></li>
+      <li><a href="https://github.com/syedsenterprises/Web3User-Permission-Lab" target="_blank" rel="noopener noreferrer">Source code on GitHub</a></li>
     </ul>
   </main>
 </div>

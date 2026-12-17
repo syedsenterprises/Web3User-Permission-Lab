@@ -1,19 +1,28 @@
 # Web3User Permission Lab
 
-> Enterprise off-chain transaction authorization SDK for Node.js featuring deterministic ALLOW/DENY/UNKNOWN policy evaluation, single-use replay protection, cumulative UTC budgets, hardware-backed Cloud KMS/HSM Ed25519 signers, and monotonic witness infrastructure.
+> Development-stage, off-chain transaction authorization and governance SDK for Node.js: deterministic ALLOW/DENY/UNKNOWN policy evaluation for ERC-20 transfers, single-use replay protection, cumulative UTC budgets, hardware-backed Cloud KMS/HSM Ed25519 signers, and monotonic witness infrastructure. Status: 21% production-ready, unrestricted production NO-GO; restricted non-production beta CONDITIONAL GO subject to Stage A gates. No independent commercial security audit yet — do not use to protect real funds.
 
 - Canonical Site: https://web3user.tech/
 - Engineering Blog: https://blog.web3user.tech/
-- Parent Organization: Syed's Enterprises (https://syedsenterprises.org/)
+- Source Code: https://github.com/syedsenterprises/Web3User-Permission-Lab
+- Author: Syed Shahed, Syed's Enterprises (https://syedsenterprises.org/)
+- Last Updated: 17 December 2026 (engineering status snapshot: 13 December 2026)
 
 ## Core Documentation
-- [Technical Whitepaper (HTML)](https://web3user.tech/docs/whitepaper.html): Architecture, threat model, canonical transaction/policy binding, and Ed25519 V3 authorization lifecycle.
-- [Engineering Roadmap & Status (HTML)](https://web3user.tech/docs/roadmap.html): Milestone M0-M13-D status, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and production-readiness blockers.
-- [System Architecture & Mindmap (HTML)](https://web3user.tech/docs/architecture.html): Subsystem inventory, SQLite WAL + PostgreSQL + etcd witness layers, and scope boundaries.
+- [Web3User Permission Lab](https://web3user.tech/): Overview, current engineering snapshot, production-readiness blockers, FAQ, and interactive client-side policy evaluator demo.
+- [Technical Whitepaper](https://web3user.tech/docs/whitepaper): Decision model, canonical transaction/policy binding, Ed25519 V3 authorization lifecycle, replay protection, and witness architecture.
+- [Engineering Roadmap & Status](https://web3user.tech/docs/roadmap): Milestone M0-M13-D status, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and open production gates.
+- [System Architecture](https://web3user.tech/docs/architecture): Subsystem inventory — policy engine, SQLite WAL, PostgreSQL witness, etcd consensus harness, and KMS signers — plus scope boundaries.
 
-## Key Capabilities & Scope
+## Key Facts
 - Language & Runtime: TypeScript on Node.js (>= 22.13.0)
 - Supported Action Scope: ERC-20 `transfer(address,uint256)` (`0xa9059cbb`) with strict 68-byte calldata validation
 - Decision Model: Deterministic `ALLOW` / `DENY` / `UNKNOWN`
-- Persistence & Consensus: SQLite WAL local engine, PostgreSQL durable witness daemon (`src/witness/daemon.ts`, gRPC mTLS, `/healthz`, `/readyz`, `/metrics`), single-node & 3-node etcd test harness, and Cloud KMS/HSM signing adapters (AWS KMS & GCP Cloud KMS)
-- Verification & Status (13 December 2026): Stages 5I.63–5I.67 (sandbox AWS/GCP KMS & Discord alerting; local Docker runtime & `kubeadm` probes) and M1/M1-DOC-01 complete. Restricted non-production beta: CONDITIONAL GO (Stage A gates). Unrestricted production: NO-GO (current focus: BLK-05 cross-store DR, NOT YET VALIDATED END-TO-END). Informational preview and client-side evaluator demo only.
+- Persistence & Consensus: SQLite WAL local engine, PostgreSQL durable witness daemon (gRPC mTLS, `/healthz`, `/readyz`, `/metrics`), single-node & 3-node etcd test harness, and Cloud KMS/HSM signing adapters (AWS KMS & GCP Cloud KMS)
+- Not Implemented: Arbitrary contract parsing, universal wallet enforcement, key custody, on-chain transaction broadcasting
+- Verification & Status (13 December 2026): Stages 5I.63-5I.67 (sandbox AWS/GCP KMS & Discord alerting; local Docker runtime & `kubeadm` probes) and M1/M1-DOC-01 complete. Restricted non-production beta: CONDITIONAL GO (Stage A gates). Unrestricted production: NO-GO (current focus: BLK-05 cross-store DR, NOT YET VALIDATED END-TO-END). 21% production-ready. Informational preview and client-side evaluator demo only.
+
+## Optional
+- [Engineering Roadmap PDF](https://web3user.tech/assets/web3user-engineering-roadmap-2026-11-29.pdf): 29 November 2026 snapshot; HTML roadmap above is current.
+- [Technical Whitepaper PDF](https://web3user.tech/assets/web3user-whitepaper-2026-11-29.pdf): 29 November 2026 snapshot, superseded on BLK-02 and test count.
+- [System Mindmap PDF](https://web3user.tech/assets/web3user-project-mindmap-2026-11-29.pdf): Architectural tree snapshot.

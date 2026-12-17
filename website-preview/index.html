@@ -16,6 +16,8 @@
 </script>
 <meta name="description" content="Web3User Permission Lab engineering status, roadmap, and architecture: Stages 5I.63-5I.67, M1 hardening, and M1-DOC-01 complete; restricted beta CONDITIONAL GO, unrestricted production NO-GO (no independent security audit yet).">
 <meta name="theme-color" content="#101a2c">
+<meta name="author" content="Syed Shahed">
+<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1">
 <title>Web3User Permission Lab &mdash; Off-Chain Permission &amp; Authorization Governance</title>
 <link rel="canonical" href="https://web3user.tech/">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -25,11 +27,17 @@
 <meta property="og:title" content="Web3User Permission Lab &mdash; Off-Chain Permission Governance">
 <meta property="og:description" content="Web3User Permission Lab engineering status, roadmap, and architecture: Stages 5I.63-5I.67, M1 hardening, and M1-DOC-01 complete; restricted beta CONDITIONAL GO, unrestricted production NO-GO (no independent security audit yet).">
 <meta property="og:url" content="https://web3user.tech/">
+<meta property="og:locale" content="en_IN">
 <meta property="og:image" content="https://web3user.tech/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Web3User Permission Lab — off-chain permission and authorization governance">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Web3User Permission Lab &mdash; Off-Chain Permission Governance">
 <meta name="twitter:description" content="Web3User Permission Lab engineering status, roadmap, and architecture: Stages 5I.63-5I.67, M1 hardening, and M1-DOC-01 complete; restricted beta CONDITIONAL GO, unrestricted production NO-GO (no independent security audit yet).">
 <meta name="twitter:image" content="https://web3user.tech/og-card.png">
+<meta name="twitter:image:alt" content="Web3User Permission Lab — off-chain permission and authorization governance">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -40,32 +48,133 @@
       "name": "Web3User Permission Lab",
       "operatingSystem": "Cross-platform (Node.js >= 22.13.0)",
       "applicationCategory": "SecurityApplication",
-      "description": "Off-chain transaction authorization SDK for Node.js (pre-production development preview; no independent security audit completed) featuring persistent authorization governance, cumulative budgets, hardware-backed Cloud KMS signers, and monotonic witness infrastructure.",
-      "softwareVersion": "main 616d457",
+      "description": "Off-chain transaction authorization SDK for Node.js (pre-production development preview; 21% production-ready, unrestricted production NO-GO, no independent security audit completed) featuring persistent authorization governance, cumulative budgets, hardware-backed Cloud KMS signers, and monotonic witness infrastructure.",
       "url": "https://web3user.tech/",
       "author": {
-        "@type": "Person",
-        "name": "Syed Shahed",
-        "affiliation": {
-          "@type": "Organization",
-          "name": "Syed's Enterprises",
-          "url": "https://syedsenterprises.org/"
-        }
-      }
+        "@id": "https://web3user.tech/#author"
+      },
+      "publisher": {
+        "@id": "https://web3user.tech/#organization"
+      },
+      "isAccessibleForFree": true,
+      "sameAs": [
+        "https://github.com/syedsenterprises/Web3User-Permission-Lab"
+      ]
     },
     {
       "@type": "Organization",
       "@id": "https://web3user.tech/#organization",
       "name": "Web3User",
       "url": "https://web3user.tech/",
-      "logo": "https://web3user.tech/favicon.svg"
+      "logo": {
+        "@type": "ImageObject",
+        "url": "https://web3user.tech/favicon.svg"
+      },
+      "sameAs": [
+        "https://github.com/syedsenterprises/Web3User-Permission-Lab",
+        "https://blog.web3user.tech/",
+        "https://syedsenterprises.org/"
+      ],
+      "founder": {
+        "@id": "https://web3user.tech/#author"
+      }
     },
     {
       "@type": "WebSite",
       "@id": "https://web3user.tech/#website",
       "url": "https://web3user.tech/",
       "name": "Web3User",
+      "inLanguage": "en",
+      "publisher": {
+        "@id": "https://web3user.tech/#organization"
+      },
       "description": "Web3 transaction authorization and permission governance SDK (pre-production development preview)."
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://web3user.tech/#webpage",
+      "url": "https://web3user.tech/",
+      "name": "Web3User Permission Lab \u2014 Off-Chain Permission & Authorization Governance",
+      "isPartOf": {
+        "@id": "https://web3user.tech/#website"
+      },
+      "about": {
+        "@id": "https://web3user.tech/#software"
+      },
+      "author": {
+        "@id": "https://web3user.tech/#author"
+      },
+      "inLanguage": "en",
+      "dateModified": "2026-12-17",
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://web3user.tech/og-card.png",
+        "width": 1200,
+        "height": 630
+      }
+    },
+    {
+      "@type": "Person",
+      "@id": "https://web3user.tech/#author",
+      "name": "Syed Shahed",
+      "url": "https://syedsenterprises.org/",
+      "sameAs": [
+        "https://github.com/syedsenterprises"
+      ],
+      "affiliation": {
+        "@type": "Organization",
+        "@id": "https://web3user.tech/#organization",
+        "name": "Syed's Enterprises",
+        "url": "https://syedsenterprises.org/"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://web3user.tech/#faq",
+      "url": "https://web3user.tech/",
+      "inLanguage": "en",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What is Web3User Permission Lab?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Web3User Permission Lab is a development-stage, off-chain transaction authorization and governance SDK for Node.js. It evaluates ERC-20 transfer requests against deterministic policies and returns ALLOW, DENY, or UNKNOWN. It is not a smart contract, blockchain validator, wallet, or transaction broadcaster."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Web3User production-ready?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Web3User is assessed at 21% production-ready and unrestricted production is NO-GO. Restricted non-production beta is CONDITIONAL GO subject to Stage A gates. It has not undergone an independent commercial security audit, so do not use it to protect real funds or authorize production transactions."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What transactions does Web3User support?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The current scope is ERC-20 transfer(address,uint256) (selector 0xa9059cbb) with strict 68-byte calldata validation, per-transaction ceilings, cumulative UTC hourly and daily budgets, and single-use replay protection. Arbitrary contract parsing and universal wallet enforcement are not implemented."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How does Web3User prevent replay attacks?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Authorized decisions are bound to canonical digests and signed as Ed25519 V3 artifacts. Single-use consumption in SQLite WAL mode, monotonic clock guards, and a PostgreSQL-authoritative witness with revocation-freshness checks are designed to prevent double-spend, rollback, and stale-policy execution."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Who builds Web3User?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Web3User Permission Lab is built by Syed Shahed of Syed's Enterprises. Engineering status, roadmap, whitepaper, and architecture documents are published on web3user.tech, with deep-dive articles on the Web3User engineering blog."
+          }
+        }
+      ]
     }
   ]
 }
@@ -134,6 +243,7 @@ footer a{white-space:nowrap}
 <body>
 <header class="wrap nav">
   <div class="brand">&#9672; Web3User Permission Lab</div>
+  <nav aria-label="Primary" style="display:flex;flex-wrap:wrap;gap:16px;font-size:.95rem"><a href="/docs/whitepaper">Whitepaper</a><a href="/docs/roadmap">Roadmap</a><a href="/docs/architecture">Architecture</a><a href="#faq">FAQ</a><a href="https://blog.web3user.tech/" target="_blank" rel="noopener noreferrer">Engineering Blog</a></nav>
   <span class="pill">Engineering status &middot; 03 Dec 2026</span>
 </header>
 <main class="wrap">
@@ -142,7 +252,9 @@ footer a{white-space:nowrap}
   <p>Web3User Permission Lab is an off-chain transaction authorization and governance SDK for Node.js.</p>
   <div class="actions">
     <a class="btn primary" href="#demo">Interactive Policy Playground</a>
-    <a class="btn" href="assets/web3user-engineering-roadmap-2026-11-29.pdf" target="_blank" rel="noopener noreferrer">Read engineering roadmap</a>
+    <a class="btn" href="/docs/roadmap">Read engineering roadmap</a>
+    <a class="btn" href="/docs/whitepaper">Technical whitepaper</a>
+    <a class="btn" href="/docs/architecture">System architecture</a>
   </div>
 </section>
 
@@ -486,6 +598,15 @@ footer a{white-space:nowrap}
   <p class="muted">Supported selector: <code>0xa9059cbb</code> &mdash; ERC-20 <code>transfer(address,uint256)</code>, with single-use replay protection and atomic cumulative budgets over fixed UTC hourly and daily windows. Arbitrary contract parsing and universal wallet enforcement are not implemented.</p>
 </section>
 
+<section id="faq">
+  <h2>Frequently Asked Questions</h2>
+  <article class="card" style="margin:12px 0"><h3>What is Web3User Permission Lab?</h3><p>Web3User Permission Lab is a development-stage, off-chain transaction authorization and governance SDK for Node.js. It evaluates ERC-20 transfer requests against deterministic policies and returns ALLOW, DENY, or UNKNOWN. It is not a smart contract, blockchain validator, wallet, or transaction broadcaster.</p></article>
+  <article class="card" style="margin:12px 0"><h3>Is Web3User production-ready?</h3><p>No. Web3User is assessed at 21% production-ready and unrestricted production is NO-GO. Restricted non-production beta is CONDITIONAL GO subject to Stage A gates. It has not undergone an independent commercial security audit, so do not use it to protect real funds or authorize production transactions.</p></article>
+  <article class="card" style="margin:12px 0"><h3>What transactions does Web3User support?</h3><p>The current scope is ERC-20 transfer(address,uint256) (selector 0xa9059cbb) with strict 68-byte calldata validation, per-transaction ceilings, cumulative UTC hourly and daily budgets, and single-use replay protection. Arbitrary contract parsing and universal wallet enforcement are not implemented.</p></article>
+  <article class="card" style="margin:12px 0"><h3>How does Web3User prevent replay attacks?</h3><p>Authorized decisions are bound to canonical digests and signed as Ed25519 V3 artifacts. Single-use consumption in SQLite WAL mode, monotonic clock guards, and a PostgreSQL-authoritative witness with revocation-freshness checks are designed to prevent double-spend, rollback, and stale-policy execution.</p></article>
+  <article class="card" style="margin:12px 0"><h3>Who builds Web3User?</h3><p>Web3User Permission Lab is built by Syed Shahed of Syed's Enterprises. Engineering status, roadmap, whitepaper, and architecture documents are published on web3user.tech, with deep-dive articles on the Web3User engineering blog.</p></article>
+</section>
+
 <section>
   <h2>Project Documents</h2>
   <ul class="docs-list">
@@ -506,7 +627,7 @@ footer a{white-space:nowrap}
 </section>
 </main>
 <footer>
-  <div class="wrap">Web3User Permission Lab &middot; Engineering Status Snapshot: 13 December 2026 &middot; Syed Shahed &middot; <a href="https://blog.web3user.tech/" target="_blank" rel="noopener noreferrer">Engineering Blog</a> &middot; <a href="https://syedsenterprises.org/" target="_blank" rel="noopener noreferrer">Syed's Enterprises</a> (<a href="mailto:info@syedsenterprises.org">info@syedsenterprises.org</a>) &middot; Informational preview only; not a production authorization service.</div>
+  <div class="wrap">Web3User Permission Lab &middot; Engineering Status Snapshot: 13 December 2026 &middot; Syed Shahed &middot; <a href="https://blog.web3user.tech/" target="_blank" rel="noopener noreferrer">Engineering Blog</a> &middot; <a href="https://syedsenterprises.org/" target="_blank" rel="noopener noreferrer">Syed's Enterprises</a> (<a href="mailto:info@syedsenterprises.org">info@syedsenterprises.org</a>) &middot; Informational preview only; not a production authorization service. &middot; <a href="/docs/whitepaper">Whitepaper</a> &middot; <a href="/docs/roadmap">Roadmap</a> &middot; <a href="/docs/architecture">Architecture</a> &middot; <a href="/llms.txt">llms.txt</a> &middot; <a href="https://github.com/syedsenterprises/Web3User-Permission-Lab" target="_blank" rel="noopener noreferrer">GitHub</a></div>
 </footer>
 <script type="module">
   import { initDemo } from "./js/demo-ui.js?v=20261124";

@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="Syed Shahed">
+<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
 <title>Web3User Technical Whitepaper — Off-Chain Auth</title>
 <meta name="description" content="Web3User Permission Lab technical whitepaper: deterministic policy evaluation, Ed25519 V3 authorization binding, replay protection, and witness architecture.">
 <link rel="canonical" href="https://web3user.tech/docs/whitepaper">
@@ -10,21 +12,136 @@
 <meta property="og:title" content="Web3User Technical Whitepaper — Off-Chain Auth">
 <meta property="og:description" content="Deterministic policy evaluation, Ed25519 V3 authorization binding, replay protection, and witness architecture.">
 <meta property="og:url" content="https://web3user.tech/docs/whitepaper">
+<meta property="og:site_name" content="Web3User">
+<meta property="og:locale" content="en_IN">
 <meta property="og:image" content="https://web3user.tech/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Web3User Permission Lab — off-chain permission and authorization governance">
+<meta property="article:author" content="Syed Shahed">
+<meta property="article:modified_time" content="2026-12-17">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Web3User Technical Whitepaper — Off-Chain Auth">
+<meta name="twitter:description" content="Deterministic policy evaluation, Ed25519 V3 authorization binding, replay protection, and witness architecture.">
+<meta name="twitter:image" content="https://web3user.tech/og-card.png">
+<meta name="twitter:image:alt" content="Web3User Permission Lab">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
-  "@type": "TechArticle",
-  "headline": "Web3User Permission Lab Technical Whitepaper",
-  "description": "Deterministic off-chain transaction authorization, canonical policy binding, single-use replay protection, and monotonic witness architecture.",
-  "url": "https://web3user.tech/docs/whitepaper",
-  "author": {
-    "@type": "Person",
-    "name": "Syed Shahed",
-    "affiliation": { "@type": "Organization", "name": "Syed's Enterprises", "url": "https://syedsenterprises.org/" }
-  },
-  "publisher": { "@type": "Organization", "name": "Web3User", "url": "https://web3user.tech/", "logo": "https://web3user.tech/favicon.svg" }
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "headline": "Web3User Permission Lab Technical Whitepaper",
+      "description": "Deterministic off-chain transaction authorization, canonical policy binding, single-use replay protection, and monotonic witness architecture.",
+      "url": "https://web3user.tech/docs/whitepaper",
+      "author": {
+        "@id": "https://web3user.tech/#author"
+      },
+      "publisher": {
+        "@id": "https://web3user.tech/#organization"
+      },
+      "@id": "https://web3user.tech/docs/whitepaper#article",
+      "mainEntityOfPage": {
+        "@type": "WebPage",
+        "@id": "https://web3user.tech/docs/whitepaper#webpage"
+      },
+      "inLanguage": "en",
+      "dateModified": "2026-12-17",
+      "image": {
+        "@type": "ImageObject",
+        "url": "https://web3user.tech/og-card.png",
+        "width": 1200,
+        "height": 630
+      },
+      "isPartOf": {
+        "@id": "https://web3user.tech/#website"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://web3user.tech/docs/whitepaper#faq",
+      "url": "https://web3user.tech/docs/whitepaper",
+      "inLanguage": "en",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What does the Web3User whitepaper cover?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "It covers deterministic ALLOW/DENY/UNKNOWN policy evaluation, ERC-20 calldata binding, Ed25519 V3 authorization, single-use replay protection, and the monotonic witness and revocation-freshness design."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Web3User production-ready?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Web3User is assessed at 21% production-ready and unrestricted production is NO-GO. It has not undergone an independent commercial security audit. Do not use it to protect real funds."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Web3User custody keys or broadcast transactions?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Web3User is an off-chain authorization engine. It does not custody private keys, broadcast on-chain transactions, or replace hardware wallets."
+          }
+        }
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://web3user.tech/docs/whitepaper#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Web3User",
+          "item": "https://web3user.tech/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Technical Whitepaper",
+          "item": "https://web3user.tech/docs/whitepaper"
+        }
+      ]
+    },
+    {
+      "@type": "Organization",
+      "@id": "https://web3user.tech/#organization",
+      "name": "Web3User",
+      "url": "https://web3user.tech/",
+      "logo": {
+        "@type": "ImageObject",
+        "url": "https://web3user.tech/favicon.svg"
+      },
+      "sameAs": [
+        "https://github.com/syedsenterprises/Web3User-Permission-Lab",
+        "https://blog.web3user.tech/",
+        "https://syedsenterprises.org/"
+      ],
+      "founder": {
+        "@id": "https://web3user.tech/#author"
+      }
+    },
+    {
+      "@type": "Person",
+      "@id": "https://web3user.tech/#author",
+      "name": "Syed Shahed",
+      "url": "https://syedsenterprises.org/",
+      "sameAs": [
+        "https://github.com/syedsenterprises"
+      ],
+      "affiliation": {
+        "@type": "Organization",
+        "@id": "https://web3user.tech/#organization",
+        "name": "Syed's Enterprises",
+        "url": "https://syedsenterprises.org/"
+      }
+    }
+  ]
 }
 </script>
 <style>
@@ -39,7 +156,7 @@ p,li{color:var(--muted)}code{color:var(--cyan);font-family:ui-monospace,SFMono-R
 </head>
 <body>
 <div class="wrap">
-  <nav>
+  <nav aria-label="Breadcrumb">
     <a href="/">Home</a>
     <a href="/docs/whitepaper">Whitepaper</a>
     <a href="/docs/roadmap">Roadmap</a>
@@ -48,6 +165,7 @@ p,li{color:var(--muted)}code{color:var(--cyan);font-family:ui-monospace,SFMono-R
   </nav>
   <main>
     <h1>Web3User Permission Lab Technical Whitepaper</h1>
+    <p style="font-size:.92rem">By <a href="https://syedsenterprises.org/" target="_blank" rel="noopener noreferrer">Syed Shahed</a>, Syed's Enterprises &middot; Last updated 17 December 2026 &middot; Status: 21% production-ready, unrestricted production NO-GO (no independent security audit yet).</p>
     <p><strong>Scope:</strong> Deterministic off-chain transaction authorization SDK for Node.js (&ge; 22.13.0) supporting ERC-20 <code>transfer(address,uint256)</code> (selector <code>0xa9059cbb</code>).</p>
     <div class="box">
       <strong>Architectural Notice:</strong> Web3User is a development-stage off-chain authorization engine. It does not custody private keys, broadcast on-chain transactions, or replace hardware wallets.
@@ -63,6 +181,22 @@ p,li{color:var(--muted)}code{color:var(--cyan);font-family:ui-monospace,SFMono-R
       <li><a href="/assets/web3user-whitepaper-2026-11-29.pdf" target="_blank" rel="noopener noreferrer">Download Technical Whitepaper (PDF)</a></li>
       <li><a href="/docs/architecture">System Architecture &amp; Subsystem Inventory</a></li>
       <li><a href="/docs/roadmap">Engineering Roadmap &amp; Production Blockers</a></li>
+    </ul>
+    <h2>Frequently Asked Questions</h2>
+    <h3>What does the Web3User whitepaper cover?</h3>
+    <p>It covers deterministic ALLOW/DENY/UNKNOWN policy evaluation, ERC-20 calldata binding, Ed25519 V3 authorization, single-use replay protection, and the monotonic witness and revocation-freshness design.</p>
+    <h3>Is Web3User production-ready?</h3>
+    <p>No. Web3User is assessed at 21% production-ready and unrestricted production is NO-GO. It has not undergone an independent commercial security audit. Do not use it to protect real funds.</p>
+    <h3>Does Web3User custody keys or broadcast transactions?</h3>
+    <p>No. Web3User is an off-chain authorization engine. It does not custody private keys, broadcast on-chain transactions, or replace hardware wallets.</p>
+    <h2>Related Resources</h2>
+    <ul>
+      <li><a href="/">Web3User Permission Lab home and policy evaluator demo</a></li>
+      <li><a href="/docs/whitepaper">Technical whitepaper</a></li>
+      <li><a href="/docs/roadmap">Engineering roadmap and status</a></li>
+      <li><a href="/docs/architecture">System architecture</a></li>
+      <li><a href="https://blog.web3user.tech/" target="_blank" rel="noopener noreferrer">Web3User engineering blog</a></li>
+      <li><a href="https://github.com/syedsenterprises/Web3User-Permission-Lab" target="_blank" rel="noopener noreferrer">Source code on GitHub</a></li>
     </ul>
   </main>
 </div>
