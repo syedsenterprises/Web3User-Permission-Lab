@@ -87,7 +87,7 @@ def add_footer(slide, current_slide, total_slides=12):
     tf = footer_box.text_frame
     tf.margin_left = tf.margin_top = tf.margin_bottom = 0
     p = tf.paragraphs[0]
-    p.text = f"Web3User Permission Lab · Syed's Enterprises (Solo Venture) · Founder: Syed Shahed · web3user.tech · Slide {current_slide} of {total_slides}"
+    p.text = f"Web3User Permission Lab · Syeds Enterprises (Solo Venture) · Founder: Syed Shahed · web3user.tech · Slide {current_slide} of {total_slides}"
     p.font.name = FONT_BODY
     p.font.size = Pt(8)
     p.font.color.rgb = COLOR_MUTED
@@ -210,7 +210,7 @@ c_h = Inches(1.8)
 
 add_card(slide1, Inches(0.8), c_y, c_w, c_h, "FOUNDER & ENTITY", [
     "• Founder: Syed Shahed",
-    "• Entity: Syed's Enterprises (Solo Venture)",
+    "• Entity: Syeds Enterprises (Solo Venture)",
     "• Organization: syedsenterprises.org",
     "• Contact: info@syedsenterprises.org"
 ], COLOR_LINE, COLOR_CYAN)
@@ -670,7 +670,7 @@ add_footer(slide10, 10)
 # ==============================================================================
 slide11 = prs.slides.add_slide(blank_layout)
 set_slide_background(slide11)
-add_header(slide11, "Leadership & Execution Roadmap", "Syed Shahed, Syed's Enterprises · Proven Track Record")
+add_header(slide11, "Leadership & Execution Roadmap", "Syed Shahed, Syeds Enterprises · Proven Track Record")
 
 # Left Column: Founder Profile
 f_left = Inches(0.8)
@@ -679,7 +679,7 @@ f_width = Inches(4.5)
 f_height = Inches(5.0)
 
 add_card(slide11, f_left, f_top, f_width, f_height, "Founder: Syed Shahed", [
-    "• Entity: Syed's Enterprises (Solo Venture · syedsenterprises.org)",
+    "• Entity: Syeds Enterprises (Solo Venture · syedsenterprises.org)",
     "• Role: Founder & Lead Architect",
     "• Core Architecture: Designed and implemented Web3User's deterministic policy evaluator, transactional SQLite WAL persistence, and cumulative window budgeting.",
     "• Cryptographic Integration: Implemented RFC 8410 DER-to-raw Ed25519 signature normalization and AWS/GCP Cloud KMS adapters (Milestone FN-SEC-01).",
@@ -755,7 +755,7 @@ cta_tf.margin_left = Inches(0.3)
 cta_tf.margin_top = Inches(0.18)
 
 c_p0 = cta_tf.paragraphs[0]
-c_p0.text = "Partner With Syed's Enterprises on Web3User Permission Lab"
+c_p0.text = "Partner With Syeds Enterprises on Web3User Permission Lab"
 c_p0.font.name = FONT_TITLE
 c_p0.font.size = Pt(15)
 c_p0.font.bold = True
