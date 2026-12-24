@@ -1,6 +1,6 @@
 # Web3User Permission Lab
 
-Web3User Permission Lab is an early-stage **off-chain transaction authorization and policy-governance SDK** for Node.js (`>=22.13.0`) with zero third-party runtime dependencies.
+Web3User Permission Lab is an early-stage **off-chain transaction authorization and policy-governance SDK** for Node.js (`>=22.13.0`) . Its runtime dependencies (see `package.json`) include the AWS SDK KMS and S3 clients (`@aws-sdk/client-kms`, `@aws-sdk/client-s3`), the Google Cloud KMS client (`@google-cloud/kms`), gRPC (`@grpc/grpc-js`, `@grpc/proto-loader`), `etcd3`, and `pg` (PostgreSQL).
 
 Designed for transaction relayers, wallet middleware, and dApp backends, Web3User provides pre-execution governance:
 1. Evaluates candidate transaction proposals against authoritative in-database governance policies.
@@ -48,7 +48,7 @@ Do not use `npm install` for a routine clean recovery install; use it only when 
 The repository provides a containerized reproducibility and verification harness for the Web3User SDK on Linux containers. The verification image installs all dependencies from `package-lock.json` under Node.js 26.11.1 and npm 11.20.0 with OpenSSL CLI tooling, builds the SDK distribution, validates TypeScript types, runs the Linux-compatible test suite against an isolated PostgreSQL instance, executes example workflows, verifies persistent replay prevention, and performs an npm packaging dry-run.
 
 > [!NOTE]
-> This container image is strictly a verification harness for the SDK library, not a long-running service or daemon. It exposes no public network ports.
+> This container image is strictly a verification harness for the SDK library, not a long-running service or daemon. It exposes no public network ports. The runtime Docker stage is evaluation-only: production use is NO-GO, and the external position remains 21% unchanged.
 
 #### Prerequisites
 - Docker Engine / Docker Desktop (Linux container mode)
@@ -77,7 +77,7 @@ The Compose configuration launches an ephemeral `postgres:16-alpine` service wit
 Because `internal: true` is not configured, the default Docker bridge network permits outbound connectivity to external networks and the host gateway. The absence of published host ports protects host-native PostgreSQL instances (such as port 5432) from port collisions and external inbound network access, but it does not constitute guaranteed network-layer isolation from host services. When running multiple independent concurrent Compose verification runs on the same Docker daemon, assign unique Compose project names (`docker compose -p <project-name> ...`) to prevent naming and resource conflicts.
 
 #### Test Compatibility Breakdown
-- **Linux-Compatible Suites (32 files, 655 tests):** Executed automatically within the container. Covers all core unit tests, SQLite persistence, OpenSSL mTLS certificate generation and validation (`test/witness/unit-d2.test.ts`, `grpc-mtls-transport.test.ts`), in-process etcd mock adapter tests (`test/witness/etcd-client-adapter.test.ts`), and PostgreSQL integration suites (`test/witness/postgres-store.test.ts`, `test/witness/migration-003.test.ts`).
+- **Linux-Compatible Suites (100+ test files, 1,200+ tests):** Executed automatically within the container. Covers all core unit tests, SQLite persistence, OpenSSL mTLS certificate generation and validation (`test/witness/unit-d2.test.ts`, `grpc-mtls-transport.test.ts`), in-process etcd mock adapter tests (`test/witness/etcd-client-adapter.test.ts`), and PostgreSQL integration suites (`test/witness/postgres-store.test.ts`, `test/witness/migration-003.test.ts`).
 - **Windows-Specific Suite (1 file, 26 tests):** `test/witness/etcd-client-adapter.real.test.ts` tests against a live, official etcd v3.5.18 Windows binary located in `.tmp/etcd-bin/v3.5.18/etcd.exe`. Because `.tmp/` is strictly excluded from the Docker build context by `.dockerignore` to preserve local binaries and prevent secret leakage, this suite runs natively on Windows hosts.
 
 The `.dockerignore` excludes local dependencies, build artifacts, transient data (`.tmp/`, `.demo-data/`), environment files, and private keys/certificates from the build context. Do not add secrets to the Docker build context.
