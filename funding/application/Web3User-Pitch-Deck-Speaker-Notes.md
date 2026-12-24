@@ -2,7 +2,7 @@
 
 **Presentation Title:** Web3User Permission Lab — Enterprise Off-Chain Authorization Infrastructure  
 **Presenter:** Syed Shahed, Founder & Lead Architect  
-**Entity:** Syed's Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
+**Entity:** Syeds Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
 **Contact:** info@syedsenterprises.org  
 **Audience:** .TECH Funding Application Evaluators, Technology Investors, Enterprise Partners  
 **Format:** 12-Slide Executive Presentation (10–12 minutes presentation + Q&A)
@@ -12,7 +12,7 @@
 ## Slide 1: Cover — Enterprise Off-Chain Permission Governance for Web3
 - **Slide Headline:** Web3User Permission Lab — Enterprise Off-Chain Permission & Authorization Governance
 - **Presenter Spoken Remarks:**
-  > "Hello everyone. My name is Syed Shahed, founder of Syed's Enterprises. Today, I am proud to present Web3User Permission Lab, an off-chain transaction authorization and policy governance SDK for Node.js and TypeScript.
+  > "Hello everyone. My name is Syed Shahed, founder of Syeds Enterprises. Today, I am proud to present Web3User Permission Lab, an off-chain transaction authorization and policy governance SDK for Node.js and TypeScript.
   > 
   > In today's decentralized economy, moving capital programmatically is essential for fintechs, automated agents, and operational systems. Yet, granting software processes direct access to unconstrained private keys creates severe security exposure. Web3User bridges this gap by establishing deterministic, policy-driven authorization guardrails *before* transactions are signed. Our static preview websites (web3user.tech and identical mirror docs.web3user.tech via Cloudflare Worker super-tree-7537) and client-side JavaScript playground are live today."
 - **Key Visual Elements:** Web3User branding, dark theme, verified snapshot date (28 November 2026), live domain links.
@@ -160,9 +160,9 @@
 ---
 
 ## Slide 11: Founder & Milestone-Based Roadmap
-- **Slide Headline:** Syed Shahed, Syed's Enterprises · Proven Track Record
+- **Slide Headline:** Syed Shahed, Syeds Enterprises · Proven Track Record
 - **Presenter Spoken Remarks:**
-  > "I am Syed Shahed, solo founder of Syed's Enterprises. I have architected and implemented Web3User from its initial ERC-20 policy evaluator through persistent SQLite governance, Cloud KMS adapters, and consensus state reducers.
+  > "I am Syed Shahed, solo founder of Syeds Enterprises. I have architected and implemented Web3User from its initial ERC-20 policy evaluator through persistent SQLite governance, Cloud KMS adapters, and consensus state reducers.
   > 
   > Our roadmap is strictly milestone-driven:
   > - Completed & Merged on `main`: Milestones 0 through 13-C.1, FN-SEC-01 (AWS/GCP KMS adapters verified in CI via mock contracts), 13-D Stage 2-B.1 (Consensus Reducer), Stage 2-B.2 (Consensus Persistence & Compaction, PR #2, BLK-01 closed), and Stage 2-B.3 (3-node real-etcd test harness, loopback fault proxy, and AWS S3 adapter, PR #9, `22f02e5` — not a production Raft cluster).
