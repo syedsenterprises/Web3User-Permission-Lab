@@ -5,7 +5,7 @@
 - Canonical Site: https://web3user.tech/
 - Engineering Blog: https://blog.web3user.tech/
 - Source Code: https://github.com/syedsenterprises/Web3User-Permission-Lab
-- Author: Syed Shahed, Syed's Enterprises (https://syedsenterprises.org/)
+- Author: Syed Shahed, Syeds Enterprises (https://syedsenterprises.org/)
 - Last Updated: 17 December 2026 (engineering status snapshot: 13 December 2026)
 
 ## Core Documentation
