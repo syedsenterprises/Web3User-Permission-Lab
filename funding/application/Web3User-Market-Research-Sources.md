@@ -3,8 +3,8 @@
 **Document Version:** 1.4.0 (Audited, Reconciled & Benchmark-Calibrated)  
 **Date:** 28 November 2026  
 **Application Target:** .TECH Funding Application  
-**Author:** Syed Shahed, Founder & Lead Architect, Syed's Enterprises  
-**Entity:** Syed's Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
+**Author:** Syed Shahed, Founder & Lead Architect, Syeds Enterprises  
+**Entity:** Syeds Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
 **Product:** Web3User Permission Lab ([web3user.tech](https://web3user.tech))
 
 ---
