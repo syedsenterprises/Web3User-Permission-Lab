@@ -3,7 +3,7 @@
 - **Audit Date:** 2026-11-28
 - **Repository:** `C:\Users\syeds\Projects\Web3User` (`syedsenterprises/Web3User-Permission-Lab`)
 - **Verified `main` Baseline:** `1720c673edf733c8ffb8f2ff9e57e10f6862f446` (PR #9 merged at `22f02e5`; finalization at `29c2a52`)
-- **Confirmed Founder / Applicant Name:** **Syed Shahed** (`Syed's Enterprises`, Solo Venture)
+- **Confirmed Founder / Applicant Name:** **Syed Shahed** (`Syeds Enterprises`, Solo Venture)
 - **Mode:** Audit Only (zero existing files modified, zero commits/pushes, zero deployments)
 
 ---
