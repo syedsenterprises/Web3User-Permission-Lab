@@ -59,12 +59,20 @@ ADD COLUMN IF NOT EXISTS sub_index INT NOT NULL DEFAULT 0;
 
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_consensus_log_canon_ver') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_consensus_log_canon_ver'
+          AND connamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+    ) THEN
         ALTER TABLE witness_consensus_log
         ADD CONSTRAINT chk_consensus_log_canon_ver CHECK (canonicalization_version IN (1, 2));
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_consensus_log_sub_index') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_consensus_log_sub_index'
+          AND connamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+    ) THEN
         ALTER TABLE witness_consensus_log
         ADD CONSTRAINT chk_consensus_log_sub_index CHECK (sub_index >= 0);
     END IF;
@@ -86,22 +94,38 @@ ADD COLUMN IF NOT EXISTS last_snapshot_hash VARCHAR(64) NOT NULL DEFAULT '';
 
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_raft_state_etcd_rev') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_raft_state_etcd_rev'
+          AND connamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+    ) THEN
         ALTER TABLE witness_raft_state
         ADD CONSTRAINT chk_raft_state_etcd_rev CHECK (last_applied_etcd_revision >= 0);
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_raft_state_sub_idx') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_raft_state_sub_idx'
+          AND connamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+    ) THEN
         ALTER TABLE witness_raft_state
         ADD CONSTRAINT chk_raft_state_sub_idx CHECK (last_applied_sub_index >= 0);
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_raft_state_consec_idx') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_raft_state_consec_idx'
+          AND connamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+    ) THEN
         ALTER TABLE witness_raft_state
         ADD CONSTRAINT chk_raft_state_consec_idx CHECK (last_consecutive_persisted_index >= 0);
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_raft_state_snap_idx') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'chk_raft_state_snap_idx'
+          AND connamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+    ) THEN
         ALTER TABLE witness_raft_state
         ADD CONSTRAINT chk_raft_state_snap_idx CHECK (last_snapshot_index >= 0);
     END IF;

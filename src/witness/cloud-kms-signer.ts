@@ -510,6 +510,30 @@ export abstract class CloudKmsWitnessSigner<TConfig extends BaseCloudKmsSignerCo
     }
   }
 
+  async signManifest(
+    canonicalManifestPreimage: string,
+  ): Promise<{ signatureHex: string; publicKeyHex: string; keyFingerprint: string }> {
+    if (this.state === "CLOSED") {
+      throw new WitnessClosedError("Cannot sign manifest: signer is closed");
+    }
+    if (this.state !== "READY") {
+      throw new WitnessNotReadyError(`Cannot sign manifest: signer is in state ${this.state}`);
+    }
+    this.activeSignatures++;
+    try {
+      const signatureHex = await this.doSignReceipt(Buffer.from(canonicalManifestPreimage, "utf8"));
+      const pubHex = this.getPublicKeyHex();
+      const fpHex = computeKeyFingerprint(this.rawPublicKeyBytes!);
+      return {
+        signatureHex,
+        publicKeyHex: pubHex,
+        keyFingerprint: fpHex,
+      };
+    } finally {
+      this.activeSignatures--;
+    }
+  }
+
   protected validateFingerprint(rawKeyBytes: Uint8Array): void {
     const computed = computeKeyFingerprint(rawKeyBytes);
     if (this.config.expectedKeyFingerprint && computed !== this.config.expectedKeyFingerprint) {

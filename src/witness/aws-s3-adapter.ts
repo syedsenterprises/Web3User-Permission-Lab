@@ -24,6 +24,7 @@ import {
   SnapshotError,
   SnapshotIntegrityError,
 } from "./snapshot-manager.js";
+import type { S3ConditionalCheckpointAdapter } from "./snapshot-manifest.js";
 
 export type S3ClientLike = Pick<S3Client, "send">;
 
@@ -265,7 +266,7 @@ async function readBodyToBuffer(body: unknown, abortSignal?: AbortSignal): Promi
   throw new SnapshotError("Unsupported S3 GetObject Body type", "STORAGE_MALFORMED_RESPONSE");
 }
 
-export class AwsS3ObjectStorageAdapter implements S3ObjectStorageAdapter {
+export class AwsS3ObjectStorageAdapter implements S3ObjectStorageAdapter, S3ConditionalCheckpointAdapter {
   private readonly bucket: string;
   private readonly keyPrefix: string;
   private readonly requestTimeoutMs: number;
@@ -495,6 +496,140 @@ export class AwsS3ObjectStorageAdapter implements S3ObjectStorageAdapter {
       return data;
     } catch (err) {
       throw this.translateError("getObject", resolvedKey, err);
+    }
+  }
+
+  /**
+   * Conditional-checkpoint readback: returns `{ body, eTag }` or `null` on NoSuchKey/404.
+   * Fails closed on missing ETag or ChecksumSHA256 mismatch.
+   */
+  public async getObjectWithETag(key: string): Promise<{ body: Buffer; eTag: string } | null> {
+    const resolvedKey = this.resolveKey(key);
+    try {
+      let streamReadStarted = false;
+      const { data, checksumSha256, eTag } = await this.executeWithRetry(
+        "getObjectWithETag",
+        async (abortSignal) => {
+          const res = await this.client.send(
+            new GetObjectCommand({
+              Bucket: this.bucket,
+              Key: resolvedKey,
+              ChecksumMode: "ENABLED",
+            }),
+            { abortSignal }
+          );
+          streamReadStarted = true;
+          const bodyData = await readBodyToBuffer(res.Body, abortSignal);
+          return {
+            data: bodyData,
+            checksumSha256: res.ChecksumSHA256,
+            eTag: res.ETag,
+          };
+        },
+        () => !streamReadStarted
+      );
+
+      if (checksumSha256) {
+        const actualSha256Base64 = createHash("sha256").update(data).digest("base64");
+        if (actualSha256Base64 !== checksumSha256) {
+          throw new SnapshotIntegrityError(
+            `S3 GetObject ChecksumSHA256 mismatch for '${resolvedKey}': expected '${checksumSha256}', got '${actualSha256Base64}'`
+          );
+        }
+      }
+      if (typeof eTag !== "string" || eTag.trim().length === 0) {
+        throw new SnapshotError(
+          `S3 GetObject response missing non-empty ETag for '${resolvedKey}'`,
+          "INVALID_CHECKPOINT_ETAG"
+        );
+      }
+      return { body: data, eTag: eTag.trim() };
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        return null;
+      }
+      throw this.translateError("getObjectWithETag", resolvedKey, err);
+    }
+  }
+
+  /**
+   * Conditional S3 PutObject enforcing `If-Match: <ETag>` or `If-None-Match: *`
+   * with SHA-256 & Content-MD5 integrity headers. Maps HTTP 412 / PreconditionFailed
+   * without retrying.
+   */
+  public async putObjectConditional(params: {
+    key: string;
+    body: Buffer;
+    ifMatch?: string;
+    ifNoneMatch?: "*";
+  }): Promise<{ statusCode: number; eTag?: string }> {
+    const resolvedKey = this.resolveKey(params.key);
+    const hasIfMatch = typeof params.ifMatch === "string" && params.ifMatch.trim().length > 0;
+    const hasIfNoneMatch = params.ifNoneMatch === "*";
+    if (hasIfMatch === hasIfNoneMatch) {
+      throw new SnapshotError(
+        "putObjectConditional requires exactly one of non-empty ifMatch or ifNoneMatch='*'",
+        "INVALID_CONFIGURATION"
+      );
+    }
+    if (params.ifNoneMatch !== undefined && params.ifNoneMatch !== "*") {
+      throw new SnapshotError(
+        "putObjectConditional ifNoneMatch must be '*'",
+        "INVALID_CONFIGURATION"
+      );
+    }
+
+    const checksumSha256Base64 = createHash("sha256").update(params.body).digest("base64");
+    const contentMd5Base64 = createHash("md5").update(params.body).digest("base64");
+    const trimmedIfMatch = hasIfMatch ? params.ifMatch!.trim() : undefined;
+
+    try {
+      // Never retry conditional PutObject after timeout/5xx: an ambiguous first attempt
+      // may have committed on S3, so a retry would receive 412 and mask ambiguous-commit
+      // recovery as an ordinary CAS conflict.
+      const res = await this.executeWithRetry(
+        "putObjectConditional",
+        async (abortSignal) => {
+          try {
+            return await this.client.send(
+              new PutObjectCommand({
+                Bucket: this.bucket,
+                Key: resolvedKey,
+                Body: params.body,
+                ChecksumSHA256: checksumSha256Base64,
+                ContentMD5: contentMd5Base64,
+                ...(trimmedIfMatch ? { IfMatch: trimmedIfMatch } : { IfNoneMatch: "*" }),
+              }),
+              { abortSignal }
+            );
+          } catch (err) {
+            if (isPreconditionFailedError(err)) {
+              return { $metadata: { httpStatusCode: 412 } };
+            }
+            throw err;
+          }
+        },
+        () => false
+      );
+
+      const statusCode = res.$metadata?.httpStatusCode ?? 200;
+      if (statusCode === 412) {
+        return { statusCode: 412 };
+      }
+
+      const returnedSha = "ChecksumSHA256" in res ? res.ChecksumSHA256 : undefined;
+      if (returnedSha && returnedSha !== checksumSha256Base64) {
+        throw new SnapshotIntegrityError(
+          `S3 PutObject ChecksumSHA256 mismatch: expected '${checksumSha256Base64}', got '${returnedSha}'`
+        );
+      }
+
+      return {
+        statusCode,
+        eTag: "ETag" in res && typeof res.ETag === "string" ? res.ETag.trim() : undefined,
+      };
+    } catch (err) {
+      throw this.translateError("putObjectConditional", resolvedKey, err);
     }
   }
 

@@ -44,11 +44,22 @@ export type ConsensusCommandType =
   | "TICKET_COMMIT"
   | "POLICY_UPDATE";
 
+export interface BootstrapTrustedKeyEntry {
+  readonly witnessId: string;
+  readonly publicKeyHex: string;
+  readonly keyFingerprint: string;
+}
+
 export interface EpochInitializePayload {
   readonly epochId: string;
   readonly epochHeight: number;
   readonly sequenceFloor: bigint;
   readonly createdSeconds: number;
+  readonly issuerWitnessId?: string;
+  readonly issuerPublicKey?: string;
+  readonly issuerKeyFingerprint?: string;
+  readonly bootstrapTrustDigest?: string;
+  readonly bootstrapSignatureHex?: string;
 }
 
 export interface EpochAdvancePayload {
@@ -57,6 +68,10 @@ export interface EpochAdvancePayload {
   readonly newHeight: number;
   readonly priorChainHeadHash: string;
   readonly advancedAtSeconds: number;
+  readonly issuerWitnessId?: string;
+  readonly issuerPublicKey?: string;
+  readonly issuerKeyFingerprint?: string;
+  readonly rotationSignatureHex?: string;
 }
 
 export interface EpochQuarantinePayload {
@@ -77,6 +92,17 @@ export interface BudgetWindowSpend {
   readonly windowType: string;
   readonly windowStart: number;
   readonly cumulativeSpentAfter: bigint;
+  readonly maxLimit?: bigint;
+}
+
+export interface PolicyDefinitionDocument {
+  readonly schemaVersion: 1;
+  readonly policyId: string;
+  readonly revision: number;
+  readonly windowLimits: {
+    readonly HOURLY?: string;
+    readonly DAILY?: string;
+  };
 }
 
 export interface TicketCommitPayload {
@@ -187,6 +213,16 @@ export interface AppliedIndexRecord {
   readonly payloadHash: string;
 }
 
+export interface BudgetAccumulatorRecord {
+  readonly clusterId: string;
+  readonly policyId: string;
+  readonly policyRevision: number;
+  readonly windowType: string;
+  readonly windowStart: number;
+  readonly cumulativeSpent: bigint;
+  readonly maxLimit?: bigint;
+}
+
 export interface ApplicationState {
   readonly clusterId: string;
   readonly epochId: string;
@@ -200,6 +236,7 @@ export interface ApplicationState {
   readonly committedTickets: ReadonlyMap<string, CommittedTicketRecord>;
   readonly revokedAuthorizations: ReadonlySet<string>;
   readonly policies: ReadonlyMap<string, PolicyRecord>;
+  readonly budgetAccumulators: ReadonlyMap<string, BudgetAccumulatorRecord>;
   readonly appliedProposals: ReadonlyMap<string, bigint>;
   readonly appliedIndices: ReadonlyMap<bigint, AppliedIndexRecord>;
   /**

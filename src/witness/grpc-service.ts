@@ -6,7 +6,7 @@
  * and fail-closed budget conservation.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createPublicKey, randomUUID, verify as verifyEd25519 } from "node:crypto";
 import type pg from "pg";
 import { LocalEpochCircuitBreaker } from "./circuit-breaker.js";
 import { IdempotencyFingerprinter } from "./idempotency.js";
@@ -14,6 +14,13 @@ import { PeerAuthorizer, type AuthenticatedPeer } from "./auth.js";
 import { PostgresConnectionDisposalAdapter } from "./disposal-adapter.js";
 import type { WitnessSigner, ReceiptPreimageData } from "./signing.js";
 import { formatCanonicalPreimage, normalizeBudgetWindowType } from "./signing.js";
+import { computeCanonicalWindowId, parseAndValidatePolicyDefinition } from "./state-machine.js";
+import {
+  ConsensusCoordinator,
+  ConsensusProposalFailedError,
+  ConsensusProposalIndeterminateError,
+} from "./consensus-coordinator.js";
+import type { TicketCommitPayload } from "./state-machine-types.js";
 import { PG_SQLSTATE } from "./postgres-store.js";
 import {
   HybridAdmissionController,
@@ -28,6 +35,8 @@ import {
  * runtime lease renewal is intentionally unnecessary for single-call signing.
  */
 export const OUTBOX_LEASE_TTL_SECONDS = 15;
+export const MAX_RESERVATION_TTL_SECONDS = 300;
+export const RECOVERY_CLOCK_SKEW_BUFFER_SECONDS = 60;
 
 export class StaleWorkerFencedError extends Error {
   constructor(message: string) {
@@ -231,6 +240,80 @@ export interface GrpcWitnessServiceConfig {
    */
   enablePreTxAdmissionControl?: boolean;
   admissionControlConfig?: AdmissionControlConfig;
+  /**
+   * BLK-05 Phase 3B-1 (Decision 2): Explicit opt-in to enforce authoritative witness_policies
+   * in PG-only mode. Defaults to false to preserve BLK-02 default compatibility.
+   */
+  enableStrictAuthoritativePolicyInPgOnly?: boolean;
+  clusterId?: string;
+  /**
+   * BLK-05 Phase 3B-2D: Consensus mode. Defaults to "pg-only" to preserve BLK-02 behavior.
+   */
+  consensusMode?: "pg-only" | "etcd-consensus";
+  /**
+   * Required when consensusMode === "etcd-consensus".
+   */
+  consensusCoordinator?: ConsensusCoordinator;
+  /**
+   * Outbox lease TTL in seconds for etcd-consensus mode (enforced >= 30s, default 30s).
+   */
+  etcdConsensusLeaseTtlSeconds?: number;
+}
+
+function parseOutboxPreimage(rawPreimage: string): Record<string, any> {
+  if (typeof rawPreimage !== "string" || rawPreimage.length === 0) {
+    throw new Error("Empty outbox preimage");
+  }
+  const canonicalPrefix = "web3user-witness-receipt-v1\n";
+  if (!rawPreimage.startsWith(canonicalPrefix)) {
+    return JSON.parse(rawPreimage);
+  }
+  const fields = new Map<string, string>();
+  const buf = Buffer.from(rawPreimage, "utf8");
+  let offset = Buffer.byteLength(canonicalPrefix, "utf8");
+  while (offset < buf.length) {
+    const colon1 = buf.indexOf(0x3a, offset); // ':'
+    if (colon1 <= offset) throw new Error("Malformed canonical preimage field name");
+    const name = buf.subarray(offset, colon1).toString("utf8");
+    const colon2 = buf.indexOf(0x3a, colon1 + 1);
+    if (colon2 <= colon1 + 1) throw new Error("Malformed canonical preimage field length");
+    const lenStr = buf.subarray(colon1 + 1, colon2).toString("utf8");
+    if (!/^\d+$/.test(lenStr)) throw new Error("Invalid canonical preimage byte length");
+    const byteLen = Number(lenStr);
+    const valStart = colon2 + 1;
+    const valEnd = valStart + byteLen;
+    if (valEnd >= buf.length || buf[valEnd] !== 0x0a) {
+      throw new Error("Truncated canonical preimage field");
+    }
+    fields.set(name, buf.subarray(valStart, valEnd).toString("utf8"));
+    offset = valEnd + 1;
+  }
+  const rawWin = fields.get("budget.windows") ?? "";
+  const budget_windows = rawWin.length === 0
+    ? []
+    : rawWin.split(";").map((entry) => {
+        const parts = entry.split(":");
+        if (parts.length !== 3) throw new Error("Malformed canonical preimage budget window");
+        return {
+          window_type: parts[0],
+          window_start_seconds: Number(parts[1]),
+          cumulative_spent_after: parts[2],
+        };
+      });
+  return {
+    version: Number(fields.get("witness.version")),
+    witness_id: fields.get("witness.witnessId"),
+    epoch_id: fields.get("witness.epochId"),
+    sequence_number: fields.get("witness.sequenceNumber"),
+    ticket_id: fields.get("ticket.ticketId"),
+    authorization_id: fields.get("artifact.authorizationId"),
+    binding_digest: fields.get("artifact.bindingDigest"),
+    policy_id: fields.get("policy.policyId"),
+    policy_revision: Number(fields.get("policy.policyRevision")),
+    debited_amount: fields.get("budget.debitedAmount"),
+    budget_windows,
+    committed_at_seconds: Number(fields.get("witness.committedAtSeconds")),
+  };
 }
 
 export class GrpcWitnessServiceImpl {
@@ -249,6 +332,11 @@ export class GrpcWitnessServiceImpl {
   private deferActiveLeaseSuccessorFencing: boolean;
   private enablePreTxAccumulatorRead: boolean;
   private releaseCommitPreCheckConnBetweenPolls: boolean;
+  private enableStrictAuthoritativePolicyInPgOnly: boolean;
+  private clusterId: string;
+  private consensusMode: "pg-only" | "etcd-consensus";
+  private consensusCoordinator: ConsensusCoordinator | null;
+  private etcdConsensusLeaseTtlSeconds: number;
   private admissionController: HybridAdmissionController;
   private inFlightFencing = new Map<string, Promise<boolean>>();
   private inFlightCommitTickets = new Set<string>();
@@ -295,6 +383,22 @@ export class GrpcWitnessServiceImpl {
   private metricsFenceBackoffMs = 0;
   private metricsFenceRetries = 0;
   private metricsFenceCoalesced = 0;
+  private cachedHasCanonicalAccumulatorCols: boolean | null = null;
+
+  private async hasCanonicalAccumulatorCols(client: pg.PoolClient): Promise<boolean> {
+    if (this.cachedHasCanonicalAccumulatorCols !== null) {
+      return this.cachedHasCanonicalAccumulatorCols;
+    }
+    const res = await client.query(
+      `SELECT COUNT(*)::int AS cnt
+       FROM information_schema.columns
+       WHERE table_schema = current_schema()
+         AND table_name = 'witness_accumulators'
+         AND column_name IN ('cluster_id', 'policy_id', 'policy_revision')`,
+    );
+    this.cachedHasCanonicalAccumulatorCols = Number(res.rows[0]?.cnt ?? 0) === 3;
+    return this.cachedHasCanonicalAccumulatorCols;
+  }
   private metricsFenceOutcomes = {
     committed: 0,
     alreadyTerminal: 0,
@@ -331,6 +435,29 @@ export class GrpcWitnessServiceImpl {
     this.signer = config.signer;
     this.circuitBreaker = config.circuitBreaker || LocalEpochCircuitBreaker.getInstance();
     this.enablePolicyPartitioning = Boolean(config.enablePolicyPartitioning);
+    this.enableStrictAuthoritativePolicyInPgOnly = Boolean(
+      config.enableStrictAuthoritativePolicyInPgOnly,
+    );
+    this.clusterId = config.clusterId ?? "default-cluster";
+    this.consensusMode = config.consensusMode ?? "pg-only";
+    if (this.consensusMode === "etcd-consensus") {
+      if (config.deferActiveLeaseSuccessorFencing) {
+        throw new Error(
+          "deferActiveLeaseSuccessorFencing cannot be enabled when consensusMode is 'etcd-consensus'",
+        );
+      }
+      if (!config.consensusCoordinator) {
+        throw new Error("consensusCoordinator is required when consensusMode is 'etcd-consensus'");
+      }
+      this.consensusCoordinator = config.consensusCoordinator;
+      this.etcdConsensusLeaseTtlSeconds = Math.max(
+        30,
+        Math.floor(config.etcdConsensusLeaseTtlSeconds ?? 30),
+      );
+    } else {
+      this.consensusCoordinator = null;
+      this.etcdConsensusLeaseTtlSeconds = 30;
+    }
     const rawMaxWait = config.predecessorMaxWaitMs ?? (this.enablePolicyPartitioning ? 150 : 500);
     this.predecessorMaxWaitMs = Math.max(10, Math.min(500, rawMaxWait));
     const rawPoll = config.predecessorPollIntervalMs ?? 10;
@@ -1125,72 +1252,159 @@ export class GrpcWitnessServiceImpl {
         }
       }
 
-      // 2. Budget window validation & reservation (Level 3 Lock on witness_accumulators)
+      // 2. Authoritative policy resolution (Rank 1) + Ticket insertion (Rank 2) BEFORE Budget Accumulator lock (Rank 4)
       let requestedAmt = "0";
       let windowId: string | null = null;
-      if (req.budget_windows && req.budget_windows.length > 0) {
-        const bw = req.budget_windows[0];
-        windowId = `${bw.window_type}_${bw.window_start_seconds}`;
-        requestedAmt = String(bw.requested_amount || "0");
-        const maxLimit = String(bw.max_cumulative_amount || "1000000000");
+      let resolvedMaxLimit = "1000000000";
+      let resolvedPolicyRev: number | null = req.policy_revision || null;
+      let normalizedWinType: string | null = null;
+      let winStartSec = 0;
+      let canonicalColsPresent = false;
+      let resolvedPolicyIdForAcc = req.policy_id ? String(validatedPolicyId).trim() : "default";
+      let resolvedPolicyRevForAcc = req.policy_revision ? Number(req.policy_revision) : 1;
 
-        // Ensure accumulator exists
-        await client.query(
-          `INSERT INTO witness_accumulators (window_id, window_type, window_start, current_amount, held_amount, max_limit)
-           VALUES ($1, $2, $3, 0, 0, $4)
-           ON CONFLICT (window_id) DO NOTHING`,
-          [windowId, String(bw.window_type), bw.window_start_seconds, maxLimit],
-        );
-
-        // Lock accumulator row (NOWAIT by default, or bounded SET LOCAL lock_timeout in P7.3B)
-        if (this.accumulatorLockTimeoutMs > 0) {
-          await client.query(`SET LOCAL lock_timeout = '${this.accumulatorLockTimeoutMs}ms'`);
-        }
-        const accRes = await client.query(
-          this.accumulatorLockTimeoutMs > 0
-            ? `SELECT current_amount, held_amount, max_limit
-               FROM witness_accumulators
-               WHERE window_id = $1
-               FOR UPDATE`
-            : `SELECT current_amount, held_amount, max_limit
-               FROM witness_accumulators
-               WHERE window_id = $1
-               FOR UPDATE NOWAIT`,
-          [windowId],
-        );
-        if (this.accumulatorLockTimeoutMs > 0) {
-          await client.query(`SET LOCAL lock_timeout = '2500ms'`);
-        }
-
-        const acc = accRes.rows[0];
-        const cur = BigInt(acc.current_amount);
-        const held = BigInt(acc.held_amount);
-        const max = BigInt(acc.max_limit);
-        const reqBig = BigInt(requestedAmt);
-
-        if (cur + held + reqBig > max) {
-          await client.query("ROLLBACK");
-          return {
-            decision: "DECISION_DENY",
-            ticket_id: "",
-            state: "TICKET_STATE_UNSPECIFIED",
-            reasons: ["BUDGET_CAPACITY_EXCEEDED"],
-            lease_expires_at_seconds: 0,
-          };
-        }
-
-        // Increment held budget
-        await client.query(
-          `UPDATE witness_accumulators 
-           SET held_amount = held_amount + $1 
-           WHERE window_id = $2`,
-          [requestedAmt, windowId],
-        );
+      if (req.budget_windows && req.budget_windows.length > 1) {
+        await client.query("ROLLBACK");
+        const err = new Error("INVALID_ARGUMENT: Only one budget_window per ticket is supported");
+        (err as any).code = 3;
+        throw err;
       }
 
-      // 3. Insert fresh ticket into witness_tickets using authoritative PostgreSQL clock_timestamp()
+      if (req.budget_windows && req.budget_windows.length > 0) {
+        const bw = req.budget_windows[0];
+        requestedAmt = String(bw.requested_amount || "0");
+        if (BigInt(requestedAmt) <= 0n) {
+          await client.query("ROLLBACK");
+          const err = new Error("INVALID_ARGUMENT: Budgeted ticket requested_amount must be > 0");
+          (err as any).code = 3;
+          throw err;
+        }
+        winStartSec = Number(bw.window_start_seconds);
+
+        if (this.enableStrictAuthoritativePolicyInPgOnly || this.consensusMode === "etcd-consensus") {
+          const normType = normalizeBudgetWindowType(bw.window_type);
+          normalizedWinType = normType;
+          const pId = req.policy_id ? String(validatedPolicyId).trim() : "";
+          if (!pId) {
+            await client.query("ROLLBACK");
+            const err = new Error("INVALID_ARGUMENT: policy_id is required when strict authoritative policy is enabled");
+            (err as any).code = 3;
+            throw err;
+          }
+          const reqRev = Number(req.policy_revision);
+          if (
+            req.policy_revision === undefined ||
+            req.policy_revision === null ||
+            !Number.isSafeInteger(reqRev) ||
+            reqRev < 1
+          ) {
+            await client.query("ROLLBACK");
+            const err = new Error("INVALID_ARGUMENT: positive integer policy_revision is required when strict authoritative policy is enabled");
+            (err as any).code = 3;
+            throw err;
+          }
+          const polRes = await client.query(
+            `SELECT revision, policy_hash, definition_json
+             FROM witness_policies
+             WHERE cluster_id = $1 AND policy_id = $2
+             ORDER BY revision DESC
+             LIMIT 1
+             FOR SHARE`,
+            [this.clusterId, pId],
+          );
+          if (polRes.rows.length === 0) {
+            await client.query("ROLLBACK");
+            const err = new Error(`FAILED_PRECONDITION: Authoritative policy '${pId}' not found in witness_policies`);
+            (err as any).code = 9;
+            throw err;
+          }
+          const activeRev = Number(polRes.rows[0].revision);
+          if (reqRev !== activeRev) {
+            await client.query("ROLLBACK");
+            const err = new Error(
+              `FAILED_PRECONDITION: Policy '${pId}' revision mismatch: requested ${reqRev}, active is ${activeRev}`,
+            );
+            (err as any).code = 9;
+            throw err;
+          }
+          const defJsonStr =
+            typeof polRes.rows[0].definition_json === "string"
+              ? polRes.rows[0].definition_json
+              : JSON.stringify(polRes.rows[0].definition_json);
+          let parsedDef;
+          try {
+            parsedDef = parseAndValidatePolicyDefinition(
+              pId,
+              activeRev,
+              defJsonStr,
+              String(polRes.rows[0].policy_hash),
+            );
+          } catch (valErr) {
+            await client.query("ROLLBACK");
+            const err = new Error(
+              `FAILED_PRECONDITION: Malformed authoritative policy '${pId}' rev ${activeRev}: ${valErr instanceof Error ? valErr.message : String(valErr)}`,
+            );
+            (err as any).code = 9;
+            throw err;
+          }
+          const authLimit = parsedDef.windowLimits.get(normType);
+          if (authLimit === undefined) {
+            await client.query("ROLLBACK");
+            const err = new Error(`FAILED_PRECONDITION: Policy '${pId}' rev ${activeRev} does not define limit for ${normType}`);
+            (err as any).code = 9;
+            throw err;
+          }
+          resolvedPolicyRev = activeRev;
+          resolvedPolicyIdForAcc = pId;
+          resolvedPolicyRevForAcc = activeRev;
+          resolvedMaxLimit = authLimit.toString();
+          windowId = computeCanonicalWindowId(this.clusterId, pId, normType, winStartSec);
+          canonicalColsPresent = true;
+        } else {
+          canonicalColsPresent = await this.hasCanonicalAccumulatorCols(client);
+          if (canonicalColsPresent) {
+            const normType = normalizeBudgetWindowType(bw.window_type);
+            normalizedWinType = normType;
+            const otherPolicyRes = await client.query(
+              `SELECT 1 FROM witness_accumulators WHERE cluster_id = $1 AND policy_id <> $2 LIMIT 1`,
+              [this.clusterId, resolvedPolicyIdForAcc],
+            );
+            if (otherPolicyRes.rows.length > 0) {
+              await client.query("ROLLBACK");
+              const err = new Error(
+                `FAILED_PRECONDITION: MULTI_POLICY_REQUIRES_STRICT_AUTHORITATIVE_POLICY: Multiple policy IDs detected in cluster '${this.clusterId}'; enableStrictAuthoritativePolicyInPgOnly=true is required for multi-policy authorization`,
+              );
+              (err as any).code = 9;
+              throw err;
+            }
+            windowId = computeCanonicalWindowId(
+              this.clusterId,
+              resolvedPolicyIdForAcc,
+              normType,
+              winStartSec,
+            );
+          } else {
+            windowId = `${bw.window_type}_${bw.window_start_seconds}`;
+          }
+          resolvedMaxLimit = String(bw.max_cumulative_amount || "1000000000");
+        }
+      }
+
+      // Rank 2: Insert fresh ticket into witness_tickets using authoritative PostgreSQL clock_timestamp()
       const ticketId = randomUUID();
-      const ttl = req.lease_ttl_seconds ? Number(req.lease_ttl_seconds) : 300;
+      let ttl = 300;
+      if (req.lease_ttl_seconds !== undefined && req.lease_ttl_seconds !== null && req.lease_ttl_seconds !== "") {
+        const parsedTtl = Number(req.lease_ttl_seconds);
+        if (!Number.isSafeInteger(parsedTtl) || parsedTtl <= 0 || parsedTtl > MAX_RESERVATION_TTL_SECONDS) {
+          await client.query("ROLLBACK");
+          const ttlErr = new Error(
+            `INVALID_ARGUMENT: lease_ttl_seconds must be an integer between 1 and ${MAX_RESERVATION_TTL_SECONDS}`,
+          );
+          (ttlErr as any).code = 3;
+          throw ttlErr;
+        }
+        ttl = parsedTtl;
+      }
       const dbTimeRes = await client.query(
         `SELECT EXTRACT(EPOCH FROM clock_timestamp())::BIGINT AS db_now`,
       );
@@ -1216,13 +1430,146 @@ export class GrpcWitnessServiceImpl {
           fingerprint,
           peer.identity,
           req.policy_id ? String(validatedPolicyId) : null,
-          req.policy_revision || null,
+          resolvedPolicyRev,
           windowId,
           requestedAmt,
         ],
       );
 
-      // 4. Audit Log
+      // Rank 4: Budget window validation & reservation (Level 3 Lock on witness_accumulators)
+      if (req.budget_windows && req.budget_windows.length > 0 && windowId) {
+        const bw = req.budget_windows[0];
+
+        if (canonicalColsPresent) {
+          await client.query(
+            `INSERT INTO witness_accumulators (
+               window_id, cluster_id, policy_id, policy_revision, window_type, window_start, current_amount, held_amount, max_limit
+             ) VALUES ($1, $2, $3, $4, $5, $6, 0, 0, $7)
+             ON CONFLICT DO NOTHING`,
+            [
+              windowId,
+              this.clusterId,
+              resolvedPolicyIdForAcc,
+              resolvedPolicyRevForAcc,
+              normalizedWinType,
+              winStartSec,
+              resolvedMaxLimit,
+            ],
+          );
+        } else {
+          await client.query(
+            `INSERT INTO witness_accumulators (window_id, window_type, window_start, current_amount, held_amount, max_limit)
+             VALUES ($1, $2, $3, 0, 0, $4)
+             ON CONFLICT (window_id) DO NOTHING`,
+            [windowId, String(bw.window_type), bw.window_start_seconds, resolvedMaxLimit],
+          );
+        }
+
+        // Lock accumulator row (NOWAIT by default, or bounded SET LOCAL lock_timeout in P7.3B)
+        if (this.accumulatorLockTimeoutMs > 0) {
+          await client.query(`SET LOCAL lock_timeout = '${this.accumulatorLockTimeoutMs}ms'`);
+        }
+        const fenceColRes = await client.query(
+          `SELECT 1 FROM information_schema.columns
+           WHERE table_schema = current_schema()
+             AND table_name = 'witness_accumulators'
+             AND column_name = 'recovery_fenced'
+           LIMIT 1`,
+        );
+        const hasFenceCols = (fenceColRes.rowCount ?? 0) > 0;
+        const fenceSelectCols = hasFenceCols
+          ? `, recovery_fenced, recovery_hold_until_seconds, operator_reconciled, quarantine_detail_status`
+          : ``;
+        const accRes = await client.query(
+          canonicalColsPresent
+            ? this.accumulatorLockTimeoutMs > 0
+              ? `SELECT window_id, current_amount, held_amount, max_limit, quarantined_amount${fenceSelectCols}
+                 FROM witness_accumulators
+                 WHERE cluster_id = $1 AND policy_id = $2 AND window_type = $3 AND window_start = $4
+                 FOR UPDATE`
+              : `SELECT window_id, current_amount, held_amount, max_limit, quarantined_amount${fenceSelectCols}
+                 FROM witness_accumulators
+                 WHERE cluster_id = $1 AND policy_id = $2 AND window_type = $3 AND window_start = $4
+                 FOR UPDATE NOWAIT`
+            : this.accumulatorLockTimeoutMs > 0
+              ? `SELECT window_id, current_amount, held_amount, max_limit, quarantined_amount${fenceSelectCols}
+                 FROM witness_accumulators
+                 WHERE window_id = $1
+                 FOR UPDATE`
+              : `SELECT window_id, current_amount, held_amount, max_limit, quarantined_amount${fenceSelectCols}
+                 FROM witness_accumulators
+                 WHERE window_id = $1
+                 FOR UPDATE NOWAIT`,
+          canonicalColsPresent
+            ? [this.clusterId, resolvedPolicyIdForAcc, normalizedWinType, winStartSec]
+            : [windowId],
+        );
+        if (this.accumulatorLockTimeoutMs > 0) {
+          await client.query(`SET LOCAL lock_timeout = '2500ms'`);
+        }
+
+        const acc = accRes.rows[0];
+        const lockedWindowId = String(acc.window_id);
+        if (hasFenceCols && acc.recovery_fenced) {
+          const holdUntil = Number(acc.recovery_hold_until_seconds ?? 0);
+          const reconciled = Boolean(acc.operator_reconciled);
+          if (!reconciled || now < holdUntil) {
+            await client.query("ROLLBACK");
+            const fenceErr = new Error(
+              `UNAVAILABLE: WINDOW_RECOVERY_HOLD_UNCERTAIN: Window '${lockedWindowId}' is fenced until ${holdUntil} (db_now=${now})`,
+            );
+            (fenceErr as any).code = 14;
+            (fenceErr as any).retryAfterMs = Math.max(1000, (holdUntil - now) * 1000);
+            throw fenceErr;
+          }
+        }
+        const cur = BigInt(acc.current_amount);
+        const held = BigInt(acc.held_amount);
+        const max = BigInt(acc.max_limit);
+        const quar = BigInt(acc.quarantined_amount ?? 0);
+        const reqBig = BigInt(requestedAmt);
+
+        if (quar > 0n) {
+          await client.query("ROLLBACK");
+          const err = new Error(
+            `FAILED_PRECONDITION: WINDOW_QUARANTINED_LEGACY_COMMITTED_TICKET: Window '${lockedWindowId}' has ${quar.toString()} quarantined_amount awaiting operator reconciliation`,
+          );
+          (err as any).code = 9;
+          throw err;
+        }
+
+        if (cur + held + reqBig > max) {
+          await client.query("ROLLBACK");
+          return {
+            decision: "DECISION_DENY",
+            ticket_id: "",
+            state: "TICKET_STATE_UNSPECIFIED",
+            reasons: ["BUDGET_CAPACITY_EXCEEDED"],
+            lease_expires_at_seconds: 0,
+          };
+        }
+
+        // Increment held budget
+        await client.query(
+          `UPDATE witness_accumulators
+           SET held_amount = held_amount + $1
+           WHERE window_id = $2`,
+          [requestedAmt, lockedWindowId],
+        );
+
+        // B-1.1: Reconcile ticket.window_id if Rank 4 matched a legacy migrated accumulator row
+        if (lockedWindowId !== windowId) {
+          await client.query(
+            `UPDATE witness_tickets
+             SET window_id = $1
+             WHERE ticket_id = $2`,
+            [lockedWindowId, ticketId],
+          );
+          windowId = lockedWindowId;
+        }
+      }
+
+      // Rank 5: Audit Log
       await client.query(
         `INSERT INTO witness_audit_log (ticket_id, authorization_id, action, from_state, to_state, actor_id, details)
          VALUES ($1, $2, 'ReserveTicket', NULL, 'RESERVED', $3, $4)`,
@@ -1362,7 +1709,72 @@ export class GrpcWitnessServiceImpl {
         }
 
         const outboxRow = outboxCheck.rows[0];
+        if (this.consensusMode === "etcd-consensus" && outboxRow) {
+          const proposalOutcome =
+            await this.consensusCoordinator!.inspectOrFencePendingTicketProposal({
+              epochId: preTicket.epoch_id,
+              ticketId: req.ticket_id,
+              allocatedSeq: String(outboxRow.sequence_number),
+            });
+
+          if (proposalOutcome === "CONFIRMED_COMMITTED") {
+            const cached = this.pendingActiveLeaseCommits.get(req.ticket_id);
+            const signingEvidence =
+              cached && cached.allocatedSeq === String(outboxRow.sequence_number)
+                ? {
+                    signatureHex: String(cached.finalReceipt.signature),
+                    fencingGeneration: cached.signedGen,
+                  }
+                : undefined;
+            try {
+              const recovered = await this.finalizeCommittedTicketFromRecovery({
+                epochId: preTicket.epoch_id,
+                ticketId: req.ticket_id,
+                allocatedSeq: String(outboxRow.sequence_number),
+                expectedFencingGen: Number(outboxRow.fencing_generation),
+                peerIdentity: peer.identity,
+                signingEvidence,
+              });
+              return {
+                decision: "DECISION_ALLOW",
+                receipt: recovered.receipt,
+                reasons: ["RECOVERED_COMMITTED_TICKET"],
+                already_committed: true,
+              };
+            } catch (recErr: any) {
+              if ((recErr as any).code === undefined) {
+                (recErr as any).code = 9;
+              }
+              throw recErr;
+            }
+          }
+
+          if (proposalOutcome === "CONFIRMED_FAILED") {
+            await this.executeTerminalFencing(
+              preTicket.epoch_id,
+              String(outboxRow.sequence_number),
+              Number(outboxRow.fencing_generation),
+              req.ticket_id,
+              "ETCD_CONFIRMED_FAILED_ON_RETRY",
+              "phase3TransactionFailure",
+            );
+            const failErr = new Error(
+              `FAILED_PRECONDITION: Ticket ${req.ticket_id} consensus proposal was fenced as CONFIRMED_FAILED`,
+            );
+            (failErr as any).code = 9;
+            throw failErr;
+          }
+
+          const indetErr = new Error(
+            `UNAVAILABLE: Ticket ${req.ticket_id} consensus outcome is INDETERMINATE under sequence ${preTicket.sequence_number}`,
+          );
+          (indetErr as any).code = 14;
+          (indetErr as any).retryAfterMs = 250;
+          throw indetErr;
+        }
+
         if (
+          this.consensusMode === "pg-only" &&
           this.deferActiveLeaseSuccessorFencing &&
           !this.inFlightCommitTickets.has(req.ticket_id) &&
           outboxRow &&
@@ -1377,7 +1789,7 @@ export class GrpcWitnessServiceImpl {
               preCheckClient.release();
               preCheckClient = null;
             }
-            const parsedPreimage = JSON.parse(outboxRow.preimage);
+            const parsedPreimage = parseOutboxPreimage(outboxRow.preimage);
             const gen = Number(outboxRow.fencing_generation);
             let sigHex: string;
             let sGen: number;
@@ -1497,7 +1909,7 @@ export class GrpcWitnessServiceImpl {
 
     this.inFlightCommitTickets.add(req.ticket_id);
     try {
-    if (resumeState) {
+    if (resumeState && this.consensusMode === "pg-only") {
       const { allocatedSeq, epochId, windowId, requestedAmt, signedGen, finalReceipt } = resumeState;
       const nowCommitted = finalReceipt.committed_at_seconds;
       try {
@@ -1675,7 +2087,11 @@ export class GrpcWitnessServiceImpl {
         }
       }
 
-      const leaseExpiresAt = now + OUTBOX_LEASE_TTL_SECONDS;
+      const effectiveLeaseTtl =
+        this.consensusMode === "etcd-consensus"
+          ? this.etcdConsensusLeaseTtlSeconds
+          : OUTBOX_LEASE_TTL_SECONDS;
+      const leaseExpiresAt = now + effectiveLeaseTtl;
       const preimageData: ReceiptPreimageData = {
         version: 1,
         witness_id: this.signer.getWitnessId(),
@@ -1798,7 +2214,7 @@ export class GrpcWitnessServiceImpl {
       throw signErr;
     }
 
-    // PHASE 3: Receipt Finalization & Recursive Hash-Chain Advancement
+    // PHASE 3: Consensus Commit (if etcd-consensus) + Receipt Finalization & Recursive Hash-Chain Advancement
     const finalReceipt = {
       version: 1,
       witness_id: this.signer.getWitnessId(),
@@ -1820,8 +2236,8 @@ export class GrpcWitnessServiceImpl {
       ticketId: req.ticket_id,
       authorizationId: req.authorization_id,
       bindingDigest: req.binding_digest,
-      policyId: preimageData.policy_id,
-      policyRevision: preimageData.policy_revision,
+      policyId: preimageData.policy_id || "default-policy",
+      policyRevision: Number(preimageData.policy_revision ?? 1),
       debitedAmount: requestedAmt,
       budgetWindows: (preimageData.budget_windows || []).map((bw: any) => ({
         windowType: normalizeBudgetWindowType(bw.window_type ?? bw.windowType),
@@ -1830,6 +2246,81 @@ export class GrpcWitnessServiceImpl {
       })),
       committedAtSeconds: nowCommitted,
     };
+
+    if (this.consensusMode === "etcd-consensus") {
+      try {
+        // PHASE 2.5: Persist durable signing evidence atomically before etcd proposal
+        const signerPubHex = this.signer.getPublicKeyHex().toLowerCase();
+        const signerKeyId =
+          typeof (this.signer as any).getKeyId === "function"
+            ? String((this.signer as any).getKeyId())
+            : this.signer.getWitnessId();
+        const persistEvRes = await this.pool.query(
+          `UPDATE witness_signing_outbox
+           SET signature_hex = $1,
+               signer_key_id = $2,
+               signer_public_key_hex = $3,
+               signing_generation = $4,
+               status = 'SIGNING',
+               lease_expires_at_seconds = EXTRACT(EPOCH FROM clock_timestamp())::BIGINT + $5,
+               updated_at_seconds = EXTRACT(EPOCH FROM clock_timestamp())::BIGINT
+           WHERE epoch_id = $6
+             AND sequence_number = $7
+             AND fencing_generation = $8
+             AND status = 'PENDING'
+             AND signature_hex IS NULL
+           RETURNING lease_expires_at_seconds`,
+          [
+            signatureHex,
+            signerKeyId,
+            signerPubHex,
+            signedGen,
+            this.etcdConsensusLeaseTtlSeconds,
+            epochId,
+            allocatedSeq,
+            signedGen,
+          ],
+        );
+        if (persistEvRes.rowCount !== 1) {
+          throw new StaleWorkerFencedError(
+            `FENCED: Unable to persist Phase 2.5 signing evidence for (${epochId}, ${allocatedSeq}, gen=${signedGen})`,
+          );
+        }
+
+        const res = await this.commitViaEtcdConsensus({
+          ticketId: req.ticket_id,
+          authorizationId: req.authorization_id,
+          bindingDigest: req.binding_digest,
+          peerIdentity: peer.identity,
+          epochId,
+          allocatedSeq,
+          windowId,
+          requestedAmt,
+          signedGen,
+          signatureHex,
+          nowCommitted,
+          preimageData,
+          finalReceipt,
+        });
+        this.pendingActiveLeaseCommits.delete(req.ticket_id);
+        return res;
+      } catch (consensusErr: any) {
+        if (consensusErr instanceof ConsensusProposalFailedError) {
+          // Safe to terminally fence & release hold only with valid atomic etcd fence proof
+          await this.executeTerminalFencing(
+            epochId,
+            allocatedSeq,
+            signedGen,
+            req.ticket_id,
+            `ETCD_CONFIRMED_FAILED:${consensusErr.message.slice(0, 80)}`,
+            "phase3TransactionFailure",
+          );
+        }
+        // StaleWorkerFencedError, ConsensusProposalIndeterminateError, or post-etcd PG failure:
+        // NEVER terminally fence or release held_amount!
+        throw consensusErr;
+      }
+    }
 
     // Ensure predecessor resolution and chain ordering; if predecessor wait or Phase 3 fails
     // before committing, immediately fence this allocated sequence so it cannot poison successors
@@ -1853,7 +2344,11 @@ export class GrpcWitnessServiceImpl {
       this.pendingActiveLeaseCommits.delete(req.ticket_id);
       return res;
     } catch (phase3Err: any) {
-      if (this.deferActiveLeaseSuccessorFencing && phase3Err instanceof PredecessorActiveLeaseError) {
+      if (
+        this.consensusMode === "pg-only" &&
+        this.deferActiveLeaseSuccessorFencing &&
+        phase3Err instanceof PredecessorActiveLeaseError
+      ) {
         (phase3Err as any).activeLeaseRetryable = true;
         if (this.pendingActiveLeaseCommits.size >= 4096) {
           const oldestKey = this.pendingActiveLeaseCommits.keys().next().value;
@@ -2027,13 +2522,21 @@ export class GrpcWitnessServiceImpl {
 
       // Step 7: Shift budget from held to committed (Rank 4)
       if (windowId && BigInt(requestedAmt) > 0n) {
-        await phase3Client.query(
+        const accUpd = await phase3Client.query(
           `UPDATE witness_accumulators
            SET held_amount = held_amount - $1,
                current_amount = current_amount + $1
            WHERE window_id = $2`,
           [requestedAmt, windowId],
         );
+        if (accUpd.rowCount !== 1) {
+          await phase3Client.query("ROLLBACK");
+          const err = new Error(
+            `FAILED_PRECONDITION: Accumulator window '${windowId}' missing during CommitTicket settlement`,
+          );
+          (err as any).code = 9;
+          throw err;
+        }
       }
 
       // Step 8: Transition ticket to COMMITTED (Rank 2)
@@ -2071,6 +2574,1143 @@ export class GrpcWitnessServiceImpl {
         already_committed: false,
       };
     }, 8);
+  }
+
+  private async renewOutboxLeaseConditionally(
+    epochId: string,
+    allocatedSeq: string,
+    expectedFencingGen: number,
+    ttlSeconds: number,
+  ): Promise<void> {
+    const res = await this.pool.query(
+      `UPDATE witness_signing_outbox
+       SET lease_expires_at_seconds = EXTRACT(EPOCH FROM clock_timestamp())::BIGINT + $1,
+           updated_at_seconds = EXTRACT(EPOCH FROM clock_timestamp())::BIGINT
+       WHERE epoch_id = $2
+         AND sequence_number = $3
+         AND fencing_generation = $4
+         AND status IN ('PENDING', 'SIGNING')
+       RETURNING lease_expires_at_seconds`,
+      [ttlSeconds, epochId, allocatedSeq, expectedFencingGen],
+    );
+    if (res.rowCount !== 1) {
+      throw new StaleWorkerFencedError(
+        `FENCED: Outbox lease expired or fencing_generation changed from ${expectedFencingGen} before etcd proposal`,
+      );
+    }
+  }
+
+  private async commitViaEtcdConsensus(params: {
+    ticketId: string;
+    authorizationId: string;
+    bindingDigest: string;
+    peerIdentity: string;
+    epochId: string;
+    allocatedSeq: string;
+    windowId: string | null;
+    requestedAmt: string;
+    signedGen: number;
+    signatureHex: string;
+    nowCommitted: number;
+    preimageData: ReceiptPreimageData;
+    finalReceipt: any;
+  }): Promise<any> {
+    const {
+      ticketId,
+      authorizationId,
+      bindingDigest,
+      peerIdentity,
+      epochId,
+      allocatedSeq,
+      windowId,
+      requestedAmt,
+      signedGen,
+      signatureHex,
+      nowCommitted,
+      preimageData,
+      finalReceipt,
+    } = params;
+
+    // 1. Conditional outbox lease renewal before etcd proposal
+    await this.renewOutboxLeaseConditionally(
+      epochId,
+      allocatedSeq,
+      signedGen,
+      this.etcdConsensusLeaseTtlSeconds,
+    );
+
+    // 2. Resolve authoritative epochHeight and max_limit for the consensus payload
+    const epochMeta = await this.pool.query(
+      `SELECT epoch_height FROM witness_epochs WHERE epoch_id = $1`,
+      [epochId],
+    );
+    if (epochMeta.rows.length === 0) {
+      const err = new Error(`FAILED_PRECONDITION: Epoch '${epochId}' not found`);
+      (err as any).code = 9;
+      throw err;
+    }
+    const epochHeight = Number(epochMeta.rows[0].epoch_height);
+
+    let authoritativeMaxLimit: bigint | undefined;
+    if (windowId) {
+      const accMeta = await this.pool.query(
+        `SELECT max_limit FROM witness_accumulators WHERE window_id = $1`,
+        [windowId],
+      );
+      if (accMeta.rows.length > 0) {
+        authoritativeMaxLimit = BigInt(String(accMeta.rows[0].max_limit));
+      }
+    }
+
+    const tcPayload: TicketCommitPayload = {
+      ticketId,
+      epochId,
+      authorizationId,
+      bindingDigest,
+      policyId: preimageData.policy_id || "default-policy",
+      policyRevision: Number(preimageData.policy_revision ?? 1),
+      debitedAmount: BigInt(requestedAmt),
+      budgetWindows: (preimageData.budget_windows || []).map((bw: any) => ({
+        windowType: normalizeBudgetWindowType(bw.window_type ?? bw.windowType),
+        windowStart: Number(bw.window_start_seconds ?? bw.windowStart ?? 0),
+        cumulativeSpentAfter: BigInt(String(bw.cumulative_spent_after ?? bw.cumulativeSpentAfter ?? "0")),
+        ...(authoritativeMaxLimit !== undefined ? { maxLimit: authoritativeMaxLimit } : {}),
+      })),
+    };
+
+    const coordResult = await this.consensusCoordinator!.proposeAndCommit({
+      epochId,
+      epochHeight,
+      raftTerm: 1n,
+      commandType: "TICKET_COMMIT",
+      proposalIdentityKey: `${ticketId}:${epochId}:${allocatedSeq}`,
+      payload: tcPayload,
+      committedAtSeconds: nowCommitted,
+      expectedReceipt: {
+        ticketId,
+        authorizationId,
+        bindingDigest,
+        epochId,
+        sequenceNumber: allocatedSeq,
+      },
+      onBeforePgCommit: async (phase3Client) => {
+        await this.insertReceiptAndFinalizeTicketTx(phase3Client, {
+          ticketId,
+          authorizationId,
+          bindingDigest,
+          peerIdentity,
+          epochId,
+          allocatedSeq,
+          windowId,
+          requestedAmt,
+          signedGen,
+          signatureHex,
+          nowCommitted,
+          finalReceipt,
+          auditAction: "CommitTicket",
+        });
+      },
+    });
+
+    this.recordPartitionMetric(epochId, "commitsSucceeded");
+    return {
+      decision: "DECISION_ALLOW",
+      receipt: finalReceipt,
+      reasons: coordResult.duplicateDetected ? ["CACHED_IDEMPOTENT_REPLAY"] : ["AUTHORIZATION_COMMITTED"],
+      already_committed: coordResult.duplicateDetected,
+    };
+  }
+
+  private async insertReceiptAndFinalizeTicketTx(
+    phase3Client: pg.PoolClient,
+    params: {
+      ticketId: string;
+      authorizationId: string;
+      bindingDigest: string;
+      peerIdentity: string;
+      epochId: string;
+      allocatedSeq: string;
+      windowId: string | null;
+      requestedAmt: string;
+      signedGen: number;
+      signatureHex: string;
+      nowCommitted: number;
+      finalReceipt: any;
+      auditAction: string;
+      skipReceiptInsert?: boolean;
+    },
+  ): Promise<void> {
+    const {
+      ticketId,
+      authorizationId,
+      bindingDigest,
+      peerIdentity,
+      epochId,
+      allocatedSeq,
+      windowId,
+      requestedAmt,
+      signedGen,
+      signatureHex,
+      nowCommitted,
+      finalReceipt,
+      auditAction,
+      skipReceiptInsert,
+    } = params;
+
+    // Lock epoch, ticket, and outbox inside SERIALIZABLE tx in canonical global lock order
+    const epochLockRes = await phase3Client.query(
+      `SELECT epoch_id, chain_head_hash FROM witness_epochs WHERE epoch_id = $1 FOR UPDATE NOWAIT`,
+      [epochId],
+    );
+    if (epochLockRes.rows.length === 0) {
+      throw new Error(`FAILED_PRECONDITION: Epoch '${epochId}' missing during PG finalization`);
+    }
+    const priorChainHead = epochLockRes.rows[0].chain_head_hash;
+
+    const ticketRes = await phase3Client.query(
+      `SELECT ticket_id, state FROM witness_tickets WHERE ticket_id = $1 FOR UPDATE NOWAIT`,
+      [ticketId],
+    );
+    if (ticketRes.rows.length === 0) {
+      throw new Error(`NOT_FOUND: Ticket '${ticketId}' missing during PG finalization`);
+    }
+    if (ticketRes.rows[0].state !== "COMMITTING_SIGNING_PENDING") {
+      throw new Error(
+        `FAILED_PRECONDITION: Ticket '${ticketId}' in invalid state '${ticketRes.rows[0].state}'`,
+      );
+    }
+
+    const outboxRes = await phase3Client.query(
+      `SELECT fencing_generation, status FROM witness_signing_outbox
+       WHERE epoch_id = $1 AND sequence_number = $2 FOR UPDATE NOWAIT`,
+      [epochId, allocatedSeq],
+    );
+    if (outboxRes.rows.length === 0) {
+      throw new StaleWorkerFencedError("FENCED: Outbox row vanished");
+    }
+    const outboxRow = outboxRes.rows[0];
+    if (
+      Number(outboxRow.fencing_generation) !== signedGen ||
+      (outboxRow.status !== "PENDING" && outboxRow.status !== "SIGNING")
+    ) {
+      throw new StaleWorkerFencedError(
+        `FENCED: Outbox fencing_generation changed (expected ${signedGen}, got ${outboxRow.fencing_generation}, status ${outboxRow.status})`,
+      );
+    }
+
+    let nextChainHead = priorChainHead;
+    if (!skipReceiptInsert) {
+      const receiptJson = JSON.stringify(finalReceipt);
+      const receiptChainHash = this.sha256(`${priorChainHead}:${receiptJson}`);
+      nextChainHead = receiptChainHash;
+
+      await phase3Client.query(
+        `INSERT INTO witness_receipts (
+           ticket_id, authorization_id, epoch_id, sequence_number,
+           witness_timestamp_seconds, binding_digest, signature,
+           receipt_json, receipt_chain_hash
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          ticketId,
+          authorizationId,
+          epochId,
+          allocatedSeq,
+          nowCommitted,
+          bindingDigest,
+          Buffer.from(signatureHex, "hex"),
+          receiptJson,
+          receiptChainHash,
+        ],
+      );
+
+      await phase3Client.query(
+        `UPDATE witness_epochs
+         SET chain_head_hash = $1,
+             last_sequence_number = $2,
+             updated_at_seconds = $3
+         WHERE epoch_id = $4`,
+        [receiptChainHash, allocatedSeq, nowCommitted, epochId],
+      );
+    }
+
+    if (windowId && BigInt(requestedAmt) > 0n) {
+      const accUpd = await phase3Client.query(
+        `UPDATE witness_accumulators
+         SET held_amount = held_amount - $1
+         WHERE window_id = $2`,
+        [requestedAmt, windowId],
+      );
+      if (accUpd.rowCount !== 1) {
+        throw new Error(
+          `FAILED_PRECONDITION: Accumulator window '${windowId}' missing during held_amount settlement`,
+        );
+      }
+    }
+
+    await phase3Client.query(
+      `UPDATE witness_tickets
+       SET state = 'COMMITTED',
+           updated_at_seconds = $1
+       WHERE ticket_id = $2`,
+      [nowCommitted, ticketId],
+    );
+
+    await phase3Client.query(
+      `UPDATE witness_signing_outbox
+       SET status = 'COMPLETED',
+           updated_at_seconds = $1
+       WHERE epoch_id = $2 AND sequence_number = $3 AND fencing_generation = $4`,
+      [nowCommitted, epochId, allocatedSeq, signedGen],
+    );
+
+    await phase3Client.query(
+      `INSERT INTO witness_audit_log (ticket_id, authorization_id, action, from_state, to_state, actor_id, details)
+       VALUES ($1, $2, $3, 'COMMITTING_SIGNING_PENDING', 'COMMITTED', $4, $5)`,
+      [
+        ticketId,
+        authorizationId,
+        auditAction,
+        peerIdentity,
+        JSON.stringify({ sequenceNumber: allocatedSeq, receiptChainHash: nextChainHead }),
+      ],
+    );
+  }
+
+  private verifyEd25519PreimageSignature(
+    preimage: string,
+    signatureHex: string,
+    publicKeyHex: string,
+  ): boolean {
+    if (!/^[0-9a-fA-F]{128}$/.test(signatureHex) || !/^[0-9a-fA-F]{64}$/.test(publicKeyHex)) {
+      return false;
+    }
+    try {
+      const spki = Buffer.concat([
+        Buffer.from("302a300506032b6570032100", "hex"),
+        Buffer.from(publicKeyHex, "hex"),
+      ]);
+      const pubKey = createPublicKey({ key: spki, format: "der", type: "spki" });
+      return verifyEd25519(
+        null,
+        Buffer.from(preimage, "utf8"),
+        pubKey,
+        Buffer.from(signatureHex, "hex"),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Shared, deterministic, idempotent PostgreSQL finalization path for an already-committed
+   * etcd TICKET_COMMIT proposal. Never double-debits current_amount and never marks COMMITTED
+   * without verifiable signing evidence or an already-persisted valid receipt.
+   */
+  public async finalizeCommittedTicketFromRecovery(params: {
+    epochId: string;
+    ticketId: string;
+    allocatedSeq: string;
+    expectedFencingGen: number;
+    peerIdentity: string;
+    signingEvidence?: {
+      signatureHex: string;
+      fencingGeneration?: number;
+      publicKeyHex?: string;
+    };
+  }): Promise<{ receipt: any; alreadyFinalized: boolean }> {
+    const {
+      epochId,
+      ticketId,
+      allocatedSeq,
+      expectedFencingGen,
+      peerIdentity,
+      signingEvidence,
+    } = params;
+
+    if (this.consensusCoordinator) {
+      await this.consensusCoordinator.reconcileCommittedEpoch(epochId);
+    }
+
+    return this.executeWithRetry(
+      "FinalizeCommittedTicketRecovery",
+      epochId,
+      async (client) => {
+        await client.query("BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET lock_timeout = '2500ms';");
+
+        // 1. Validate committed consensus entry in witness_consensus_log
+        const logRes = await client.query(
+          `SELECT payload_type, payload
+           FROM witness_consensus_log
+           WHERE epoch_id = $1
+             AND payload_type = 'TICKET_COMMIT'
+             AND payload->>'ticketId' = $2
+           LIMIT 1`,
+          [epochId, ticketId],
+        );
+        if (logRes.rows.length === 0) {
+          throw new Error(
+            `FAILED_PRECONDITION: Committed TICKET_COMMIT entry missing in witness_consensus_log for (${epochId}, ${ticketId})`,
+          );
+        }
+
+        // 2. Inspect ticket and outbox identity
+        const tRes = await client.query(
+          `SELECT ticket_id, authorization_id, binding_digest, epoch_id, state, sequence_number, window_id, requested_amount
+           FROM witness_tickets
+           WHERE ticket_id = $1
+           FOR UPDATE NOWAIT`,
+          [ticketId],
+        );
+        if (tRes.rows.length === 0) {
+          throw new Error(`NOT_FOUND: Ticket '${ticketId}' missing during committed-ticket recovery`);
+        }
+        const tRow = tRes.rows[0];
+        if (tRow.epoch_id !== epochId || String(tRow.sequence_number) !== String(allocatedSeq)) {
+          throw new Error(
+            `FAILED_PRECONDITION: Ticket '${ticketId}' identity mismatch during recovery`,
+          );
+        }
+
+        const cPayload = logRes.rows[0].payload as {
+          ticketId?: string;
+          epochId?: string;
+          authorizationId?: string;
+          bindingDigest?: string;
+        };
+        if (
+          cPayload.ticketId !== ticketId ||
+          cPayload.epochId !== epochId ||
+          cPayload.authorizationId !== tRow.authorization_id ||
+          cPayload.bindingDigest !== tRow.binding_digest
+        ) {
+          throw new Error(
+            `FAILED_PRECONDITION: Consensus entry identity mismatch against ticket '${ticketId}'`,
+          );
+        }
+
+        // 3. Check existing durable receipt
+        const rRes = await client.query(
+          `SELECT authorization_id, binding_digest, epoch_id, sequence_number, signature, receipt_json
+           FROM witness_receipts
+           WHERE ticket_id = $1`,
+          [ticketId],
+        );
+
+        if (rRes.rows.length > 0) {
+          const rRow = rRes.rows[0];
+          if (
+            rRow.authorization_id !== tRow.authorization_id ||
+            rRow.binding_digest !== tRow.binding_digest ||
+            rRow.epoch_id !== epochId ||
+            String(rRow.sequence_number) !== String(allocatedSeq)
+          ) {
+            throw new Error(
+              `COMMITTED_TICKET_RECEIPT_CONFLICT: Existing receipt conflicts with ticket '${ticketId}'`,
+            );
+          }
+
+          if (tRow.state === "COMMITTED") {
+            await client.query("COMMIT");
+            return { receipt: JSON.parse(rRow.receipt_json), alreadyFinalized: true };
+          }
+
+          const outboxRes = await client.query(
+            `SELECT preimage, fencing_generation, window_id, requested_amount
+             FROM witness_signing_outbox
+             WHERE epoch_id = $1 AND sequence_number = $2
+             FOR UPDATE NOWAIT`,
+            [epochId, allocatedSeq],
+          );
+          const outboxRow = outboxRes.rows[0];
+          const parsedReceipt = JSON.parse(rRow.receipt_json);
+          const existingSigHex = Buffer.isBuffer(rRow.signature)
+            ? rRow.signature.toString("hex")
+            : String(parsedReceipt.signature ?? "");
+
+          await this.insertReceiptAndFinalizeTicketTx(client, {
+            ticketId,
+            authorizationId: tRow.authorization_id,
+            bindingDigest: tRow.binding_digest,
+            peerIdentity,
+            epochId,
+            allocatedSeq,
+            windowId: outboxRow?.window_id ?? tRow.window_id ?? null,
+            requestedAmt: String(outboxRow?.requested_amount ?? tRow.requested_amount ?? "0"),
+            signedGen: Number(outboxRow?.fencing_generation ?? expectedFencingGen),
+            signatureHex: existingSigHex,
+            nowCommitted: Number(parsedReceipt.committed_at_seconds ?? Math.floor(Date.now() / 1000)),
+            finalReceipt: parsedReceipt,
+            auditAction: "CommitTicketRecovery",
+            skipReceiptInsert: true,
+          });
+          await client.query("COMMIT");
+          return { receipt: parsedReceipt, alreadyFinalized: false };
+        }
+
+        if (tRow.state === "COMMITTED") {
+          throw new Error(
+            `COMMITTED_TICKET_MISSING_RECEIPT: Ticket '${ticketId}' is COMMITTED without durable receipt`,
+          );
+        }
+
+        // 4. Validate durable signing evidence before creating receipt & finalizing
+        const outboxRes = await client.query(
+          `SELECT preimage, fencing_generation, window_id, requested_amount,
+                  signature_hex, signer_key_id, signer_public_key_hex, signing_generation
+           FROM witness_signing_outbox
+           WHERE epoch_id = $1 AND sequence_number = $2
+           FOR UPDATE NOWAIT`,
+          [epochId, allocatedSeq],
+        );
+        if (outboxRes.rows.length === 0) {
+          throw new Error(
+            `COMMITTED_TICKET_MISSING_SIGNING_EVIDENCE: Outbox row missing for (${epochId}, ${allocatedSeq})`,
+          );
+        }
+        const outboxRow = outboxRes.rows[0];
+        let parsedPreimage: any;
+        try {
+          parsedPreimage = parseOutboxPreimage(outboxRow.preimage);
+        } catch {
+          throw new Error(
+            `COMMITTED_TICKET_INVALID_SIGNING_EVIDENCE: Malformed outbox preimage for ticket '${ticketId}'`,
+          );
+        }
+
+        if (
+          !parsedPreimage ||
+          parsedPreimage.ticket_id !== ticketId ||
+          parsedPreimage.epoch_id !== epochId ||
+          String(parsedPreimage.sequence_number) !== String(allocatedSeq) ||
+          parsedPreimage.authorization_id !== tRow.authorization_id ||
+          parsedPreimage.binding_digest !== tRow.binding_digest
+        ) {
+          throw new Error(
+            `COMMITTED_TICKET_INVALID_SIGNING_EVIDENCE: Preimage identity mismatch for ticket '${ticketId}'`,
+          );
+        }
+
+        const effectiveEvidence =
+          signingEvidence && signingEvidence.signatureHex
+            ? signingEvidence
+            : outboxRow.signature_hex
+              ? {
+                  signatureHex: String(outboxRow.signature_hex),
+                  fencingGeneration: Number(outboxRow.signing_generation),
+                  publicKeyHex: String(outboxRow.signer_public_key_hex),
+                }
+              : undefined;
+
+        if (!effectiveEvidence || !effectiveEvidence.signatureHex) {
+          throw new Error(
+            `COMMITTED_TICKET_MISSING_SIGNING_EVIDENCE: Ticket '${ticketId}' committed in etcd without durable persisted signature`,
+          );
+        }
+
+        // Trusted-key provenance: in etcd-consensus mode, witness_trusted_keys is mandatory
+        // (never allow outbox.signer_public_key_hex to serve as its own trust anchor).
+        const trustedRes = await client.query(
+          `SELECT public_key_hex, key_fingerprint
+           FROM witness_trusted_keys
+           WHERE cluster_id = $1 AND epoch_id = $2 AND witness_id = $3`,
+          [this.clusterId, epochId, String(parsedPreimage.witness_id ?? "")],
+        );
+        if (trustedRes.rows.length > 1) {
+          throw new Error(
+            `COMMITTED_TICKET_AMBIGUOUS_TRUSTED_KEY: Multiple witness_trusted_keys rows for (${this.clusterId}, ${epochId}, ${parsedPreimage.witness_id})`,
+          );
+        }
+        let verifierPubKeyHex = effectiveEvidence.publicKeyHex;
+        if (trustedRes.rows.length === 1) {
+          const trustedPub = String(trustedRes.rows[0].public_key_hex).toLowerCase();
+          const trustedFp = String(trustedRes.rows[0].key_fingerprint).toLowerCase();
+          const computedFp = createHash("sha256").update(Buffer.from(trustedPub, "hex")).digest("hex").toLowerCase();
+          if (computedFp !== trustedFp) {
+            throw new Error(
+              `COMMITTED_TICKET_TRUSTED_KEY_CORRUPT: witness_trusted_keys fingerprint mismatch for (${this.clusterId}, ${epochId}, ${parsedPreimage.witness_id})`,
+            );
+          }
+          if (verifierPubKeyHex && verifierPubKeyHex.toLowerCase() !== trustedPub) {
+            throw new Error(
+              `COMMITTED_TICKET_INVALID_SIGNING_EVIDENCE: Outbox public key does not match witness_trusted_keys for (${epochId}, ${parsedPreimage.witness_id})`,
+            );
+          }
+          verifierPubKeyHex = trustedPub;
+        } else if (this.consensusMode === "etcd-consensus") {
+          throw new Error(
+            `COMMITTED_TICKET_MISSING_TRUSTED_KEY: No witness_trusted_keys record for (${this.clusterId}, ${epochId}, ${parsedPreimage.witness_id})`,
+          );
+        } else if (!verifierPubKeyHex) {
+          try {
+            verifierPubKeyHex = this.signer.getPublicKeyHex();
+          } catch (keyErr: any) {
+            throw new Error(
+              `COMMITTED_TICKET_SIGNING_KEY_UNAVAILABLE: Unable to obtain public key to verify signing evidence for '${ticketId}': ${keyErr?.message ?? String(keyErr)}`,
+            );
+          }
+        }
+
+        if (
+          !this.verifyEd25519PreimageSignature(
+            outboxRow.preimage,
+            effectiveEvidence.signatureHex,
+            verifierPubKeyHex,
+          )
+        ) {
+          throw new Error(
+            `COMMITTED_TICKET_INVALID_SIGNING_EVIDENCE: Signature verification failed for ticket '${ticketId}'`,
+          );
+        }
+
+        const signedGen = Number(
+          effectiveEvidence.fencingGeneration ?? outboxRow.fencing_generation ?? expectedFencingGen,
+        );
+        const nowCommitted = Number(
+          parsedPreimage.committed_at_seconds ?? Math.floor(Date.now() / 1000),
+        );
+        const finalReceipt = {
+          version: 1,
+          witness_id: parsedPreimage.witness_id,
+          epoch_id: parsedPreimage.epoch_id,
+          sequence_number: String(parsedPreimage.sequence_number),
+          ticket_id: parsedPreimage.ticket_id,
+          authorization_id: parsedPreimage.authorization_id,
+          binding_digest: parsedPreimage.binding_digest,
+          policy_id: parsedPreimage.policy_id,
+          policy_revision: parsedPreimage.policy_revision,
+          debited_amount: parsedPreimage.debited_amount,
+          budget_windows: parsedPreimage.budget_windows,
+          committed_at_seconds: nowCommitted,
+          signature: effectiveEvidence.signatureHex,
+          witnessId: parsedPreimage.witness_id,
+          epochId: parsedPreimage.epoch_id,
+          sequenceNumber: String(parsedPreimage.sequence_number),
+          ticketId: parsedPreimage.ticket_id,
+          authorizationId: parsedPreimage.authorization_id,
+          bindingDigest: parsedPreimage.binding_digest,
+          policyId: parsedPreimage.policy_id || "default-policy",
+          policyRevision: Number(parsedPreimage.policy_revision ?? 1),
+          debitedAmount: parsedPreimage.debited_amount,
+          budgetWindows: (parsedPreimage.budget_windows || []).map((bw: any) => ({
+            windowType: normalizeBudgetWindowType(bw.window_type ?? bw.windowType),
+            windowStart: Number(bw.window_start_seconds ?? bw.windowStart ?? 0),
+            cumulativeSpentAfter: String(
+              bw.cumulative_spent_after ?? bw.cumulativeSpentAfter ?? "0",
+            ),
+          })),
+          committedAtSeconds: nowCommitted,
+        };
+
+        await this.insertReceiptAndFinalizeTicketTx(client, {
+          ticketId,
+          authorizationId: tRow.authorization_id,
+          bindingDigest: tRow.binding_digest,
+          peerIdentity,
+          epochId,
+          allocatedSeq,
+          windowId: outboxRow.window_id ?? tRow.window_id ?? null,
+          requestedAmt: String(outboxRow.requested_amount ?? tRow.requested_amount ?? "0"),
+          signedGen,
+          signatureHex: effectiveEvidence.signatureHex,
+          nowCommitted,
+          finalReceipt,
+          auditAction: "CommitTicketRecovery",
+        });
+
+        await client.query("COMMIT");
+        return { receipt: finalReceipt, alreadyFinalized: false };
+      },
+      10,
+    );
+  }
+
+  /**
+   * Migration 008 Operator Reconciliation Path A:
+   * Imports an independently verified archived receipt for a QUARANTINED_UNCONFIRMED ticket.
+   * Never double-debits current_amount and never touches held_amount; decrements quarantined_amount once.
+   */
+  public async reconcileQuarantinedTicketWithArchivedReceipt(params: {
+    ticketId: string;
+    epochId: string;
+    archivedReceipt: any;
+    reconciliationIdempotencyKey: string;
+    operatorId: string;
+  }): Promise<{ status: "COMMITTED"; alreadyReconciled: boolean; receipt: any }> {
+    const { ticketId, epochId, archivedReceipt, reconciliationIdempotencyKey, operatorId } = params;
+    return this.executeWithRetry(
+      "OperatorReconcileArchivedReceipt",
+      epochId,
+      async (client) => {
+        await client.query("BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET lock_timeout = '2500ms';");
+
+        const epochLock = await client.query(
+          `SELECT epoch_id, chain_head_hash FROM witness_epochs WHERE epoch_id = $1 FOR UPDATE NOWAIT`,
+          [epochId],
+        );
+        if (epochLock.rows.length === 0) {
+          throw new Error(`FAILED_PRECONDITION: Epoch '${epochId}' not found`);
+        }
+        const priorChainHead = String(epochLock.rows[0].chain_head_hash ?? "");
+
+        const tRes = await client.query(
+          `SELECT ticket_id, authorization_id, binding_digest, epoch_id, state, sequence_number, window_id, requested_amount
+           FROM witness_tickets WHERE ticket_id = $1 FOR UPDATE NOWAIT`,
+          [ticketId],
+        );
+        if (tRes.rows.length === 0) {
+          throw new Error(`NOT_FOUND: Ticket '${ticketId}' not found`);
+        }
+        const tRow = tRes.rows[0];
+        if (tRow.state === "COMMITTED") {
+          const rCheck = await client.query(`SELECT receipt_json FROM witness_receipts WHERE ticket_id = $1`, [ticketId]);
+          if (rCheck.rows.length > 0) {
+            await client.query("COMMIT");
+            return { status: "COMMITTED", alreadyReconciled: true, receipt: JSON.parse(rCheck.rows[0].receipt_json) };
+          }
+        }
+        if (tRow.state !== "QUARANTINED_UNCONFIRMED") {
+          throw new Error(`FAILED_PRECONDITION: Ticket '${ticketId}' is in state '${tRow.state}', expected 'QUARANTINED_UNCONFIRMED'`);
+        }
+
+        const outboxRes = await client.query(
+          `SELECT preimage, status, window_id, requested_amount
+           FROM witness_signing_outbox WHERE ticket_id = $1 FOR UPDATE NOWAIT`,
+          [ticketId],
+        );
+        if (outboxRes.rows.length === 0 || outboxRes.rows[0].status !== "QUARANTINED") {
+          throw new Error(`FAILED_PRECONDITION: Outbox row for '${ticketId}' is not in 'QUARANTINED' status`);
+        }
+        const outboxRow = outboxRes.rows[0];
+        const parsedPreimage = parseOutboxPreimage(outboxRow.preimage);
+
+        // Verify archived receipt signature against witness_trusted_keys (mandatory in etcd-consensus mode)
+        const trustedRes = await client.query(
+          `SELECT public_key_hex, key_fingerprint FROM witness_trusted_keys
+           WHERE cluster_id = $1 AND epoch_id = $2 AND witness_id = $3`,
+          [this.clusterId, epochId, String(parsedPreimage.witness_id ?? archivedReceipt?.witness_id ?? "")],
+        );
+        if (trustedRes.rows.length > 1) {
+          throw new Error(`COMMITTED_TICKET_AMBIGUOUS_TRUSTED_KEY: Multiple trusted keys for '${ticketId}'`);
+        }
+        let pubKeyHex: string;
+        if (trustedRes.rows.length === 1) {
+          pubKeyHex = String(trustedRes.rows[0].public_key_hex).toLowerCase();
+          const fpHex = String(trustedRes.rows[0].key_fingerprint).toLowerCase();
+          const computedFp = createHash("sha256").update(Buffer.from(pubKeyHex, "hex")).digest("hex").toLowerCase();
+          if (computedFp !== fpHex) {
+            throw new Error(`COMMITTED_TICKET_TRUSTED_KEY_CORRUPT: Fingerprint mismatch for '${ticketId}'`);
+          }
+        } else if (this.consensusMode === "etcd-consensus") {
+          throw new Error(`COMMITTED_TICKET_MISSING_TRUSTED_KEY: No witness_trusted_keys record for '${ticketId}'`);
+        } else {
+          pubKeyHex = this.signer.getPublicKeyHex();
+        }
+        const sigHex = String(archivedReceipt?.signature ?? "");
+        if (!this.verifyEd25519PreimageSignature(outboxRow.preimage, sigHex, pubKeyHex)) {
+          throw new Error(`INVALID_ARCHIVED_RECEIPT: Archived receipt signature failed verification for '${ticketId}'`);
+        }
+
+        const windowId = outboxRow.window_id ?? tRow.window_id ?? null;
+        const outboxAmtStr = outboxRow.requested_amount !== null && outboxRow.requested_amount !== undefined
+          ? String(outboxRow.requested_amount).trim()
+          : "";
+        const ticketAmtStr = tRow.requested_amount !== null && tRow.requested_amount !== undefined
+          ? String(tRow.requested_amount).trim()
+          : "";
+        const outboxValidPos = /^\d+$/.test(outboxAmtStr) && BigInt(outboxAmtStr) > 0n;
+        const ticketValidPos = /^\d+$/.test(ticketAmtStr) && BigInt(ticketAmtStr) > 0n;
+        if (outboxValidPos && ticketValidPos && BigInt(outboxAmtStr) !== BigInt(ticketAmtStr)) {
+          throw new Error(
+            `FAILED_PRECONDITION: Inconsistent requested_amount between outbox (${outboxAmtStr}) and ticket (${ticketAmtStr}) for '${ticketId}'`,
+          );
+        }
+        const requestedAmt = outboxValidPos
+          ? outboxAmtStr
+          : ticketValidPos
+            ? ticketAmtStr
+            : "0";
+        const receiptDebitedRaw = archivedReceipt?.debitedAmount ?? archivedReceipt?.debited_amount;
+        if (receiptDebitedRaw !== undefined && receiptDebitedRaw !== null) {
+          const receiptDebitedStr = String(receiptDebitedRaw).trim();
+          if (!/^\d+$/.test(receiptDebitedStr) || BigInt(receiptDebitedStr) !== BigInt(requestedAmt)) {
+            throw new Error(
+              `FAILED_PRECONDITION: Archived receipt debitedAmount (${receiptDebitedStr}) disagrees with resolved requested_amount (${requestedAmt}) for '${ticketId}'`,
+            );
+          }
+        }
+        if (windowId && BigInt(requestedAmt) > 0n) {
+          const accLock = await client.query(
+            `SELECT quarantined_amount, quarantine_detail_status FROM witness_accumulators WHERE window_id = $1 FOR UPDATE NOWAIT`,
+            [windowId],
+          );
+          if (accLock.rows.length !== 1) {
+            throw new Error(`FAILED_PRECONDITION: Missing accumulator '${windowId}'`);
+          }
+          const detailStatus = String(accLock.rows[0].quarantine_detail_status ?? "COMPLETE");
+          const qRec = await client.query(
+            `SELECT ticket_id, evidence_status FROM witness_quarantine_records WHERE ticket_id = $1 FOR UPDATE`,
+            [ticketId],
+          );
+          const hasQuarantineRecord = qRec.rows.length > 0;
+          if (detailStatus === "PARTIAL_UNKNOWN_PRE_SNAPSHOT" && !hasQuarantineRecord) {
+            // Never decrement an unknown aggregate; record verified receipt without touching quarantined_amount.
+            // Migration 014+ allows app_log_index = NULL for ARCHIVED_RECEIPT_RECONCILED placeholders so multiple
+            // tickets in the same (cluster_id, epoch_id) never collide on uq_quarantine_epoch_log.
+            const nullableIdxCheck = await client.query(
+              `SELECT is_nullable
+               FROM information_schema.columns
+               WHERE table_schema = current_schema()
+                 AND table_name = 'witness_quarantine_records'
+                 AND column_name = 'app_log_index'
+               LIMIT 1`,
+            );
+            const appLogIdxNullable = nullableIdxCheck.rows[0]?.is_nullable === "YES";
+            let placeholderAppLogIndex: string | null = null;
+            if (!appLogIdxNullable) {
+              const maxIdxRes = await client.query(
+                `SELECT COALESCE(MAX(app_log_index), 1000000000)::TEXT AS max_idx
+                 FROM witness_quarantine_records
+                 WHERE cluster_id = $1 AND epoch_id = $2`,
+                [this.clusterId, epochId],
+              );
+              placeholderAppLogIndex = (BigInt(String(maxIdxRes.rows[0].max_idx)) + 1n).toString();
+            }
+            const nowArchSec = Math.floor(Date.now() / 1000);
+            await client.query(
+              `INSERT INTO witness_quarantine_records (
+                 ticket_id, cluster_id, epoch_id, window_id, requested_amount,
+                 app_log_index, consensus_entry_hash, post_application_chain_head_hash,
+                 quarantine_reason, evidence_status, created_at_seconds, updated_at_seconds
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ARCHIVED_RECEIPT_RECONCILED', 'COMMITTED_VIA_ARCHIVE', $9, $9)`,
+              [
+                ticketId,
+                this.clusterId,
+                epochId,
+                windowId,
+                requestedAmt,
+                placeholderAppLogIndex,
+                "0".repeat(64),
+                "0".repeat(64),
+                nowArchSec,
+              ],
+            );
+          } else {
+            if (BigInt(accLock.rows[0].quarantined_amount) < BigInt(requestedAmt)) {
+              throw new Error(`FAILED_PRECONDITION: Insufficient quarantined_amount on '${windowId}'`);
+            }
+            await client.query(
+              `UPDATE witness_accumulators SET quarantined_amount = quarantined_amount - $1 WHERE window_id = $2`,
+              [requestedAmt, windowId],
+            );
+            if (hasQuarantineRecord) {
+              await client.query(
+                `UPDATE witness_quarantine_records
+                 SET evidence_status = 'COMMITTED_VIA_ARCHIVE',
+                     updated_at_seconds = GREATEST(updated_at_seconds, EXTRACT(EPOCH FROM clock_timestamp())::BIGINT)
+                 WHERE ticket_id = $1`,
+                [ticketId],
+              );
+            }
+          }
+        }
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        const receiptJson = JSON.stringify(archivedReceipt);
+        const receiptChainHash = this.sha256(`${priorChainHead}:${receiptJson}`);
+        await client.query(
+          `INSERT INTO witness_receipts (
+             ticket_id, authorization_id, epoch_id, sequence_number,
+             witness_timestamp_seconds, binding_digest, signature,
+             receipt_json, receipt_chain_hash
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [
+            ticketId,
+            tRow.authorization_id,
+            epochId,
+            tRow.sequence_number,
+            Number(archivedReceipt.committed_at_seconds ?? nowSec),
+            tRow.binding_digest,
+            Buffer.from(sigHex, "hex"),
+            receiptJson,
+            receiptChainHash,
+          ],
+        );
+        await client.query(
+          `UPDATE witness_epochs SET chain_head_hash = $1, last_sequence_number = $2, updated_at_seconds = $3 WHERE epoch_id = $4`,
+          [receiptChainHash, tRow.sequence_number, nowSec, epochId],
+        );
+        await client.query(
+          `UPDATE witness_tickets SET state = 'COMMITTED', updated_at_seconds = $1 WHERE ticket_id = $2`,
+          [nowSec, ticketId],
+        );
+        await client.query(
+          `UPDATE witness_signing_outbox SET status = 'COMPLETED', updated_at_seconds = $1 WHERE ticket_id = $2`,
+          [nowSec, ticketId],
+        );
+        await client.query(
+          `INSERT INTO witness_audit_log (ticket_id, authorization_id, action, from_state, to_state, actor_id, details)
+           VALUES ($1, $2, 'OperatorReconcileArchivedReceipt', 'QUARANTINED_UNCONFIRMED', 'COMMITTED', $3, $4)`,
+          [ticketId, tRow.authorization_id, operatorId, JSON.stringify({ reconciliationIdempotencyKey })],
+        );
+
+        await client.query("COMMIT");
+        return { status: "COMMITTED", alreadyReconciled: false, receipt: archivedReceipt };
+      },
+      10,
+    );
+  }
+
+  /**
+   * Migration 008 Operator Reconciliation Path B:
+   * Manual audit settlement when historical signing key/receipt is permanently unavailable.
+   * Transitions ticket to RELEASED_AFTER_AUDIT (never COMMITTED, never fabricates a receipt).
+   */
+  public async reconcileQuarantinedTicketByAudit(params: {
+    ticketId: string;
+    epochId: string;
+    reconciliationIdempotencyKey: string;
+    auditReason: string;
+    operatorId: string;
+  }): Promise<{ status: "RELEASED_AFTER_AUDIT"; alreadyReconciled: boolean }> {
+    const { ticketId, epochId, reconciliationIdempotencyKey, auditReason, operatorId } = params;
+    return this.executeWithRetry(
+      "OperatorManualAuditSettlement",
+      epochId,
+      async (client) => {
+        await client.query("BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET lock_timeout = '2500ms';");
+
+        const epochLock = await client.query(
+          `SELECT epoch_id FROM witness_epochs WHERE epoch_id = $1 FOR UPDATE NOWAIT`,
+          [epochId],
+        );
+        if (epochLock.rows.length === 0) {
+          throw new Error(`FAILED_PRECONDITION: Epoch '${epochId}' not found`);
+        }
+
+        const tRes = await client.query(
+          `SELECT ticket_id, authorization_id, state, window_id, requested_amount
+           FROM witness_tickets WHERE ticket_id = $1 FOR UPDATE NOWAIT`,
+          [ticketId],
+        );
+        if (tRes.rows.length === 0) {
+          throw new Error(`NOT_FOUND: Ticket '${ticketId}' not found`);
+        }
+        const tRow = tRes.rows[0];
+        if (tRow.state === "RELEASED_AFTER_AUDIT") {
+          await client.query("COMMIT");
+          return { status: "RELEASED_AFTER_AUDIT", alreadyReconciled: true };
+        }
+        if (tRow.state !== "QUARANTINED_UNCONFIRMED") {
+          throw new Error(`FAILED_PRECONDITION: Ticket '${ticketId}' is in state '${tRow.state}', expected 'QUARANTINED_UNCONFIRMED'`);
+        }
+
+        const outboxRes = await client.query(
+          `SELECT status, window_id, requested_amount
+           FROM witness_signing_outbox WHERE ticket_id = $1 FOR UPDATE NOWAIT`,
+          [ticketId],
+        );
+        if (outboxRes.rows.length === 0 || outboxRes.rows[0].status !== "QUARANTINED") {
+          throw new Error(`FAILED_PRECONDITION: Outbox row for '${ticketId}' is not in 'QUARANTINED' status`);
+        }
+
+        const windowId = outboxRes.rows[0].window_id ?? tRow.window_id ?? null;
+        const outboxAmt = outboxRes.rows[0].requested_amount;
+        const requestedAmt =
+          outboxAmt !== null && outboxAmt !== undefined && BigInt(outboxAmt) > 0n
+            ? String(outboxAmt)
+            : String(tRow.requested_amount ?? "0");
+        if (windowId && BigInt(requestedAmt) > 0n) {
+          const accLock = await client.query(
+            `SELECT quarantined_amount, quarantine_detail_status FROM witness_accumulators WHERE window_id = $1 FOR UPDATE NOWAIT`,
+            [windowId],
+          );
+          if (accLock.rows.length !== 1) {
+            throw new Error(`FAILED_PRECONDITION: Missing accumulator '${windowId}'`);
+          }
+          const detailStatus = String(accLock.rows[0].quarantine_detail_status ?? "COMPLETE");
+          const qRec = await client.query(
+            `SELECT ticket_id FROM witness_quarantine_records WHERE ticket_id = $1 FOR UPDATE`,
+            [ticketId],
+          );
+          if (detailStatus === "PARTIAL_UNKNOWN_PRE_SNAPSHOT" && qRec.rows.length === 0) {
+            throw new Error(
+              `QUARANTINE_AGGREGATE_UNKNOWN_CANNOT_DECREMENT: Window '${windowId}' has PARTIAL_UNKNOWN_PRE_SNAPSHOT status and ticket '${ticketId}' is absent from witness_quarantine_records`,
+            );
+          }
+          if (BigInt(accLock.rows[0].quarantined_amount) < BigInt(requestedAmt)) {
+            throw new Error(`FAILED_PRECONDITION: Insufficient quarantined_amount on '${windowId}'`);
+          }
+          await client.query(
+            `UPDATE witness_accumulators SET quarantined_amount = quarantined_amount - $1 WHERE window_id = $2`,
+            [requestedAmt, windowId],
+          );
+          if (qRec.rows.length > 0) {
+            await client.query(
+              `UPDATE witness_quarantine_records
+               SET evidence_status = 'RELEASED_AFTER_AUDIT',
+                   updated_at_seconds = GREATEST(updated_at_seconds, EXTRACT(EPOCH FROM clock_timestamp())::BIGINT)
+               WHERE ticket_id = $1`,
+              [ticketId],
+            );
+          }
+        }
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        await client.query(
+          `UPDATE witness_tickets SET state = 'RELEASED_AFTER_AUDIT', updated_at_seconds = $1 WHERE ticket_id = $2`,
+          [nowSec, ticketId],
+        );
+        await client.query(
+          `UPDATE witness_signing_outbox
+           SET last_error = $1, updated_at_seconds = $2
+           WHERE ticket_id = $3`,
+          [`OPERATOR_AUDIT_SETTLED:${reconciliationIdempotencyKey}`, nowSec, ticketId],
+        );
+        await client.query(
+          `INSERT INTO witness_audit_log (ticket_id, authorization_id, action, from_state, to_state, actor_id, details)
+           VALUES ($1, $2, 'OperatorManualAuditSettlement', 'QUARANTINED_UNCONFIRMED', 'RELEASED_AFTER_AUDIT', $3, $4)`,
+          [
+            ticketId,
+            tRow.authorization_id,
+            operatorId,
+            JSON.stringify({ reconciliationIdempotencyKey, auditReason, settledAmount: requestedAmt }),
+          ],
+        );
+
+        await client.query("COMMIT");
+        return { status: "RELEASED_AFTER_AUDIT", alreadyReconciled: false };
+      },
+      10,
+    );
+  }
+
+  /**
+   * Phase 4C: Clears PARTIAL_UNKNOWN_PRE_SNAPSHOT on a window only when an authenticated
+   * complete pre-snapshot quarantine ledger reconciles the exact aggregate quarantined_amount
+   * against current_amount and suffix quarantine records.
+   */
+  public async reconcilePartialQuarantineLedger(params: {
+    windowId: string;
+    epochId: string;
+    operatorId: string;
+    records: ReadonlyArray<{
+      ticketId: string;
+      requestedAmount: string;
+      appLogIndex: string;
+      consensusEntryHash: string;
+      postApplicationChainHeadHash: string;
+      quarantineReason: string;
+      evidenceStatus: "NO_OUTBOX_EVIDENCE" | "ARCHIVED_RECEIPT_PENDING" | "COMMITTED_VIA_ARCHIVE" | "RELEASED_AFTER_AUDIT";
+    }>;
+  }): Promise<{ windowId: string; quarantinedAmount: string; quarantineDetailStatus: "COMPLETE" }> {
+    return this.executeWithRetry(
+      "ReconcilePartialQuarantineLedger",
+      params.epochId,
+      async (client) => {
+        await client.query("BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET lock_timeout = '2500ms';");
+        const accRes = await client.query(
+          `SELECT current_amount, quarantined_amount, quarantine_detail_status
+           FROM witness_accumulators WHERE window_id = $1 FOR UPDATE NOWAIT`,
+          [params.windowId],
+        );
+        if (accRes.rows.length !== 1) {
+          throw new Error(`NOT_FOUND: Accumulator '${params.windowId}' not found`);
+        }
+        const curAmt = BigInt(accRes.rows[0].current_amount);
+        const nowSec = Math.floor(Date.now() / 1000);
+        for (const rec of [...params.records].sort((a, b) => a.ticketId.localeCompare(b.ticketId))) {
+          const existingQ = await client.query(
+            `SELECT ticket_id, cluster_id, epoch_id, window_id, requested_amount,
+                    app_log_index, consensus_entry_hash, post_application_chain_head_hash,
+                    quarantine_reason, evidence_status
+             FROM witness_quarantine_records
+             WHERE ticket_id = $1
+             FOR UPDATE`,
+            [rec.ticketId],
+          );
+          if (existingQ.rows.length > 0) {
+            const qRow = existingQ.rows[0];
+            const isArchivedPlaceholder =
+              String(qRow.evidence_status) === "COMMITTED_VIA_ARCHIVE" &&
+              String(qRow.quarantine_reason) === "ARCHIVED_RECEIPT_RECONCILED" &&
+              (qRow.app_log_index === null || BigInt(qRow.app_log_index) === 1n) &&
+              String(qRow.consensus_entry_hash) === "0".repeat(64) &&
+              String(qRow.post_application_chain_head_hash) === "0".repeat(64);
+            const identityMismatch =
+              String(qRow.cluster_id) !== this.clusterId ||
+              String(qRow.epoch_id) !== params.epochId ||
+              (qRow.window_id ?? null) !== params.windowId ||
+              BigInt(qRow.requested_amount) !== BigInt(rec.requestedAmount);
+            const provenanceMismatch =
+              !isArchivedPlaceholder &&
+              (qRow.app_log_index === null ||
+                BigInt(qRow.app_log_index) !== BigInt(rec.appLogIndex) ||
+                String(qRow.consensus_entry_hash).toLowerCase() !== rec.consensusEntryHash.toLowerCase() ||
+                String(qRow.post_application_chain_head_hash).toLowerCase() !==
+                  rec.postApplicationChainHeadHash.toLowerCase() ||
+                String(qRow.quarantine_reason) !== rec.quarantineReason);
+            if (identityMismatch || provenanceMismatch) {
+              throw new Error(
+                `QUARANTINE_RECORD_CONFLICT: Conflicting witness_quarantine_records entry for ticket '${rec.ticketId}'`,
+              );
+            }
+            continue;
+          }
+          await client.query(
+            `INSERT INTO witness_quarantine_records (
+               ticket_id, cluster_id, epoch_id, window_id, requested_amount,
+               app_log_index, consensus_entry_hash, post_application_chain_head_hash,
+               quarantine_reason, evidence_status, created_at_seconds, updated_at_seconds
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)`,
+            [
+              rec.ticketId,
+              this.clusterId,
+              params.epochId,
+              params.windowId,
+              rec.requestedAmount,
+              rec.appLogIndex,
+              rec.consensusEntryHash,
+              rec.postApplicationChainHeadHash,
+              rec.quarantineReason,
+              rec.evidenceStatus,
+              nowSec,
+            ],
+          );
+        }
+        const sumRes = await client.query(
+          `SELECT COALESCE(SUM(requested_amount), 0)::text AS active_quar
+           FROM witness_quarantine_records
+           WHERE window_id = $1 AND evidence_status IN ('NO_OUTBOX_EVIDENCE', 'ARCHIVED_RECEIPT_PENDING')`,
+          [params.windowId],
+        );
+        const activeQuar = BigInt(sumRes.rows[0].active_quar);
+        if (activeQuar > curAmt) {
+          throw new Error(
+            `QUARANTINE_LEDGER_EXCEEDS_CURRENT: Active quarantine sum ${activeQuar.toString()} exceeds current_amount ${curAmt.toString()}`,
+          );
+        }
+        await client.query(
+          `UPDATE witness_accumulators
+           SET quarantined_amount = $1,
+               quarantine_detail_status = 'COMPLETE',
+               operator_reconciled = TRUE
+           WHERE window_id = $2`,
+          [activeQuar.toString(), params.windowId],
+        );
+        await client.query(
+          `INSERT INTO witness_audit_log (ticket_id, authorization_id, action, from_state, to_state, actor_id, details)
+           VALUES (NULL, $1, 'ReconcilePartialQuarantineLedger', 'PARTIAL_UNKNOWN_PRE_SNAPSHOT', 'COMPLETE', $2, $3)`,
+          [params.windowId, params.operatorId, JSON.stringify({ activeQuar: activeQuar.toString() })],
+        );
+        await client.query("COMMIT");
+        return {
+          windowId: params.windowId,
+          quarantinedAmount: activeQuar.toString(),
+          quarantineDetailStatus: "COMPLETE",
+        };
+      },
+      10,
+    );
   }
 
   // ==========================================================================
@@ -2736,7 +4376,7 @@ export class GrpcWitnessServiceImpl {
         if (this.accumulatorLockTimeoutMs > 0) {
           await client.query(`SET LOCAL lock_timeout = '${this.accumulatorLockTimeoutMs}ms'`);
         }
-        await client.query(
+        const accSel = await client.query(
           this.accumulatorLockTimeoutMs > 0
             ? `SELECT current_amount, held_amount FROM witness_accumulators WHERE window_id = $1 FOR UPDATE`
             : `SELECT current_amount, held_amount FROM witness_accumulators WHERE window_id = $1 FOR UPDATE NOWAIT`,
@@ -2745,12 +4385,28 @@ export class GrpcWitnessServiceImpl {
         if (this.accumulatorLockTimeoutMs > 0) {
           await client.query(`SET LOCAL lock_timeout = '2500ms'`);
         }
-        await client.query(
+        if (accSel.rows.length === 0) {
+          await client.query("ROLLBACK");
+          const err = new Error(
+            `FAILED_PRECONDITION: Accumulator window '${effectiveWindowId}' missing during ReleaseTicket`,
+          );
+          (err as any).code = 9;
+          throw err;
+        }
+        const accUpd = await client.query(
           `UPDATE witness_accumulators 
            SET held_amount = held_amount - $1 
            WHERE window_id = $2`,
           [effectiveRequestedAmt, effectiveWindowId],
         );
+        if (accUpd.rowCount !== 1) {
+          await client.query("ROLLBACK");
+          const err = new Error(
+            `FAILED_PRECONDITION: Accumulator window '${effectiveWindowId}' update failed during ReleaseTicket`,
+          );
+          (err as any).code = 9;
+          throw err;
+        }
       }
 
       const dbTimeRes = await client.query(
@@ -2923,11 +4579,8 @@ export class GrpcWitnessServiceImpl {
 
     for (const row of unfinalizedRows) {
       if (Number(row.db_now) > Number(row.lease_expires_at_seconds)) {
-        const success = await this.executeTerminalFencing(
-          row.epoch_id,
-          String(row.sequence_number),
-          Number(row.fencing_generation),
-          row.ticket_id,
+        const success = await this.reconcileOrFenceOutboxRow(
+          row,
           "STARTUP_OUTBOX_RECONCILIATION_SWEEP",
           "startupOutboxReconciliation",
         );
@@ -2938,6 +4591,92 @@ export class GrpcWitnessServiceImpl {
     }
 
     return { reconciledCount, fencedCount };
+  }
+
+  private async reconcileOrFenceOutboxRow(
+    row: {
+      epoch_id: string;
+      sequence_number: string | number | bigint;
+      fencing_generation: string | number;
+      ticket_id: string;
+    },
+    reason: string,
+    source: FencingReason,
+  ): Promise<boolean> {
+    if (this.consensusMode === "etcd-consensus") {
+      let outcome: "CONFIRMED_COMMITTED" | "CONFIRMED_FAILED" | "INDETERMINATE";
+      try {
+        outcome = await this.consensusCoordinator!.inspectOrFencePendingTicketProposal({
+          epochId: row.epoch_id,
+          ticketId: row.ticket_id,
+          allocatedSeq: String(row.sequence_number),
+        });
+      } catch (err: any) {
+        this.metricsSweeperFailed++;
+        console.error(
+          JSON.stringify({
+            event: "outbox_consensus_inspection_failed",
+            source,
+            epochId: row.epoch_id,
+            ticketId: row.ticket_id,
+            sequenceNumber: String(row.sequence_number),
+            error: err?.message ?? String(err),
+          }),
+        );
+        // Fail closed: never terminally fence if consensus inspection itself errors.
+        return false;
+      }
+
+      if (outcome === "CONFIRMED_COMMITTED") {
+        try {
+          await this.finalizeCommittedTicketFromRecovery({
+            epochId: row.epoch_id,
+            ticketId: row.ticket_id,
+            allocatedSeq: String(row.sequence_number),
+            expectedFencingGen: Number(row.fencing_generation),
+            peerIdentity: source,
+          });
+        } catch (catchUpErr: any) {
+          this.metricsSweeperFailed++;
+          console.error(
+            JSON.stringify({
+              event: "outbox_committed_ticket_finalization_failed",
+              source,
+              epochId: row.epoch_id,
+              ticketId: row.ticket_id,
+              sequenceNumber: String(row.sequence_number),
+              error: catchUpErr?.message ?? String(catchUpErr),
+            }),
+          );
+        }
+        // Never terminally fence or release held_amount for a confirmed committed proposal.
+        return false;
+      }
+
+      if (outcome !== "CONFIRMED_FAILED") {
+        this.metricsSweeperFailed++;
+        console.error(
+          JSON.stringify({
+            event: "outbox_consensus_indeterminate",
+            source,
+            epochId: row.epoch_id,
+            ticketId: row.ticket_id,
+            sequenceNumber: String(row.sequence_number),
+            outcome,
+          }),
+        );
+        // Never terminally fence or release held_amount when etcd outcome is INDETERMINATE.
+        return false;
+      }
+    }
+    return this.executeTerminalFencing(
+      row.epoch_id,
+      String(row.sequence_number),
+      Number(row.fencing_generation),
+      row.ticket_id,
+      reason,
+      source,
+    );
   }
 
   async sweepExpiredOutboxLeases(limit = 100): Promise<{ scannedCount: number; fencedCount: number }> {
@@ -2968,11 +4707,8 @@ export class GrpcWitnessServiceImpl {
 
     for (const row of rows) {
       this.metricsSweeperAttempts++;
-      const fenced = await this.executeTerminalFencing(
-        row.epoch_id,
-        String(row.sequence_number),
-        Number(row.fencing_generation),
-        row.ticket_id,
+      const fenced = await this.reconcileOrFenceOutboxRow(
+        row,
         "PERIODIC_LEASE_SWEEPER",
         "periodicLeaseSweeper",
       );

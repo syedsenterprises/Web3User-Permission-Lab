@@ -14,11 +14,14 @@
  * 6. Non-contiguous physical cursors: Safely consumes leaping etcd revisions and multi-event sub-indexes.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify as verifyEd25519 } from "node:crypto";
 import {
   type ApplicationState,
   type AppliedIndexRecord,
+  type BootstrapTrustedKeyEntry,
+  type BudgetAccumulatorRecord,
   type BackpressureAction,
+  type PolicyDefinitionDocument,
   type BackpressureAlertLevel,
   type BackpressureConfig,
   type BackpressureEvaluation,
@@ -48,6 +51,7 @@ import {
   UnverifiableHistoricalEntryError,
 } from "./state-machine-types.js";
 import { computeCanonicalPayloadHash as computeTTCFPayloadHash } from "./canonical-serializer.js";
+import { normalizeBudgetWindowType } from "./signing.js";
 
 // ============================================================================
 // Immutable Collection Implementations
@@ -119,8 +123,231 @@ export class ReadonlyFrozenSet<T> extends Set<T> {
 // Helper Utilities
 // ============================================================================
 
+export function verifyEd25519HexSignature(
+  message: string,
+  signatureHex: string,
+  publicKeyHex: string,
+): boolean {
+  if (!/^[0-9a-fA-F]{128}$/.test(signatureHex) || !/^[0-9a-fA-F]{64}$/.test(publicKeyHex)) {
+    return false;
+  }
+  try {
+    const spki = Buffer.concat([
+      Buffer.from("302a300506032b6570032100", "hex"),
+      Buffer.from(publicKeyHex.toLowerCase(), "hex"),
+    ]);
+    const pubKey = createPublicKey({ key: spki, format: "der", type: "spki" });
+    return verifyEd25519(
+      null,
+      Buffer.from(message, "utf8"),
+      pubKey,
+      Buffer.from(signatureHex, "hex"),
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function computeBootstrapTrustDigest(
+  clusterId: string,
+  keys: ReadonlyArray<BootstrapTrustedKeyEntry>,
+): string {
+  const normalized = keys
+    .map((k) => ({
+      witnessId: k.witnessId.trim(),
+      publicKeyHex: k.publicKeyHex.trim().toLowerCase(),
+      keyFingerprint: k.keyFingerprint.trim().toLowerCase(),
+    }))
+    .sort((a, b) =>
+      a.witnessId !== b.witnessId
+        ? a.witnessId.localeCompare(b.witnessId)
+        : a.publicKeyHex.localeCompare(b.publicKeyHex),
+    );
+  const canonical = JSON.stringify([
+    "w3u-bootstrap-trust-v1",
+    clusterId,
+    normalized.map((k) => [k.witnessId, k.publicKeyHex, k.keyFingerprint]),
+  ]);
+  return sha256(canonical);
+}
+
+export function formatEpochInitializeBootstrapMessage(
+  clusterId: string,
+  payload: {
+    epochId: string;
+    epochHeight: number;
+    sequenceFloor: bigint;
+    issuerWitnessId: string;
+    issuerPublicKey: string;
+    issuerKeyFingerprint: string;
+    bootstrapTrustDigest: string;
+  },
+): string {
+  return JSON.stringify([
+    "w3u-epoch-initialize-v1",
+    clusterId,
+    payload.epochId,
+    payload.epochHeight,
+    payload.sequenceFloor.toString(),
+    payload.issuerWitnessId.trim(),
+    payload.issuerPublicKey.trim().toLowerCase(),
+    payload.issuerKeyFingerprint.trim().toLowerCase(),
+    payload.bootstrapTrustDigest.trim().toLowerCase(),
+  ]);
+}
+
+export function formatEpochAdvanceRotationMessage(
+  clusterId: string,
+  payload: {
+    fromEpochId: string;
+    toEpochId: string;
+    newHeight: number;
+    issuerWitnessId: string;
+    issuerPublicKey: string;
+    issuerKeyFingerprint: string;
+  },
+): string {
+  return JSON.stringify([
+    "w3u-epoch-key-rotation-v1",
+    clusterId,
+    payload.fromEpochId,
+    payload.toEpochId,
+    payload.newHeight,
+    payload.issuerWitnessId.trim(),
+    payload.issuerPublicKey.trim().toLowerCase(),
+    payload.issuerKeyFingerprint.trim().toLowerCase(),
+  ]);
+}
+
+export function verifyEpochInitializeBootstrapAuth(
+  clusterId: string,
+  payload: EpochInitializePayload,
+  bootstrapTrustRoot: ReadonlyArray<BootstrapTrustedKeyEntry>,
+): void {
+  if (
+    !payload.issuerWitnessId ||
+    !payload.issuerPublicKey ||
+    !payload.issuerKeyFingerprint ||
+    !payload.bootstrapTrustDigest ||
+    !payload.bootstrapSignatureHex
+  ) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_INITIALIZE",
+      "UNAUTHORIZED_BOOTSTRAP_KEY: Missing cryptographic bootstrap authorization fields",
+    );
+  }
+  const pubHex = payload.issuerPublicKey.trim().toLowerCase();
+  const fpHex = payload.issuerKeyFingerprint.trim().toLowerCase();
+  const digestHex = payload.bootstrapTrustDigest.trim().toLowerCase();
+
+  if (!/^[0-9a-f]{64}$/.test(pubHex) || !/^[0-9a-f]{64}$/.test(fpHex) || !/^[0-9a-f]{64}$/.test(digestHex)) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_INITIALIZE",
+      "INVALID_BOOTSTRAP_KEY: Malformed bootstrap public key, fingerprint, or digest",
+    );
+  }
+
+  const computedFp = sha256Buffer(Buffer.from(pubHex, "hex"));
+  if (computedFp !== fpHex) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_INITIALIZE",
+      "INVALID_BOOTSTRAP_KEY: issuerKeyFingerprint does not match issuerPublicKey",
+    );
+  }
+
+  const localDigest = computeBootstrapTrustDigest(clusterId, bootstrapTrustRoot);
+  if (localDigest !== digestHex) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_INITIALIZE",
+      `TRUST_ROOT_DIGEST_MISMATCH: expected '${localDigest}', got '${digestHex}'`,
+    );
+  }
+
+  const trusted = bootstrapTrustRoot.find(
+    (k) =>
+      k.witnessId.trim() === payload.issuerWitnessId!.trim() &&
+      k.publicKeyHex.trim().toLowerCase() === pubHex &&
+      k.keyFingerprint.trim().toLowerCase() === fpHex,
+  );
+  if (!trusted) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_INITIALIZE",
+      `UNAUTHORIZED_BOOTSTRAP_KEY: (${payload.issuerWitnessId}, ${fpHex}) not in bootstrap trust root`,
+    );
+  }
+
+  const msg = formatEpochInitializeBootstrapMessage(clusterId, {
+    epochId: payload.epochId,
+    epochHeight: payload.epochHeight,
+    sequenceFloor: payload.sequenceFloor,
+    issuerWitnessId: payload.issuerWitnessId,
+    issuerPublicKey: pubHex,
+    issuerKeyFingerprint: fpHex,
+    bootstrapTrustDigest: digestHex,
+  });
+
+  if (!verifyEd25519HexSignature(msg, payload.bootstrapSignatureHex, pubHex)) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_INITIALIZE",
+      "INVALID_BOOTSTRAP_SIGNATURE: EPOCH_INITIALIZE bootstrap signature verification failed",
+    );
+  }
+}
+
+export function verifyEpochAdvanceRotationAuth(
+  clusterId: string,
+  payload: EpochAdvancePayload,
+  priorTrustedPublicKeyHex: string,
+): void {
+  if (
+    !payload.issuerWitnessId ||
+    !payload.issuerPublicKey ||
+    !payload.issuerKeyFingerprint ||
+    !payload.rotationSignatureHex
+  ) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_ADVANCE",
+      "UNAUTHORIZED_KEY_ROTATION: Missing rotation authorization fields",
+    );
+  }
+  const pubHex = payload.issuerPublicKey.trim().toLowerCase();
+  const fpHex = payload.issuerKeyFingerprint.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(pubHex) || !/^[0-9a-f]{64}$/.test(fpHex)) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_ADVANCE",
+      "INVALID_ROTATION_KEY: Malformed rotated public key or fingerprint",
+    );
+  }
+  if (sha256Buffer(Buffer.from(pubHex, "hex")) !== fpHex) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_ADVANCE",
+      "INVALID_ROTATION_KEY: issuerKeyFingerprint does not match issuerPublicKey",
+    );
+  }
+
+  const msg = formatEpochAdvanceRotationMessage(clusterId, {
+    fromEpochId: payload.fromEpochId,
+    toEpochId: payload.toEpochId,
+    newHeight: payload.newHeight,
+    issuerWitnessId: payload.issuerWitnessId,
+    issuerPublicKey: pubHex,
+    issuerKeyFingerprint: fpHex,
+  });
+
+  if (!verifyEd25519HexSignature(msg, payload.rotationSignatureHex, priorTrustedPublicKeyHex)) {
+    throw new InvalidCommandPayloadError(
+      "EPOCH_ADVANCE",
+      "INVALID_ROTATION_SIGNATURE: Key rotation signature failed verification against prior epoch trusted key",
+    );
+  }
+}
+
 function sha256(data: string): string {
   return createHash("sha256").update(data, "utf8").digest("hex");
+}
+
+function sha256Buffer(input: Buffer): string {
+  return createHash("sha256").update(input).digest("hex");
 }
 
 /**
@@ -129,6 +356,83 @@ function sha256(data: string): string {
  */
 export function computeCanonicalPayloadHash(payload: unknown, version: 1 | 2 = 1): string {
   return computeTTCFPayloadHash(payload, version);
+}
+
+const UINT64_MAX = 18446744073709551615n;
+
+function encodeConsensusField(name: string, value: string): string {
+  const buf = Buffer.from(value, "utf8");
+  return `${name}:${buf.byteLength}:${value}\n`;
+}
+
+function normalizeNonEmptyNfc(val: string, fieldName: string): string {
+  if (typeof val !== "string") {
+    throw new Error(`computeConsensusEntryHash: ${fieldName} must be a string`);
+  }
+  const normalized = val.normalize("NFC");
+  if (normalized.trim().length === 0) {
+    throw new Error(`computeConsensusEntryHash: ${fieldName} must be non-empty`);
+  }
+  return normalized;
+}
+
+export interface ConsensusEntryHashInput {
+  readonly clusterId: string;
+  readonly epochId: string;
+  readonly epochHeight: number;
+  readonly appLogIndex: bigint;
+  readonly raftTerm: bigint;
+  readonly commandType: ConsensusCommandType;
+  readonly proposalId: string;
+  readonly canonicalizationVersion: 1 | 2;
+  readonly payloadHash: string;
+  readonly committedAtSeconds: number;
+}
+
+/**
+ * Computes the complete domain-separated consensus entry hash (`web3user-consensus-entry-v1`).
+ * Covers all consensus log metadata + canonical payloadHash in fixed field order.
+ */
+export function computeConsensusEntryHash(input: ConsensusEntryHashInput): string {
+  const clusterId = normalizeNonEmptyNfc(input.clusterId, "clusterId");
+  const epochId = normalizeNonEmptyNfc(input.epochId, "epochId");
+  const proposalId = normalizeNonEmptyNfc(input.proposalId, "proposalId");
+  const commandType = normalizeNonEmptyNfc(input.commandType, "commandType");
+
+  if (!Number.isSafeInteger(input.epochHeight) || input.epochHeight < 0) {
+    throw new Error(`computeConsensusEntryHash: invalid epochHeight ${String(input.epochHeight)}`);
+  }
+  if (typeof input.appLogIndex !== "bigint" || input.appLogIndex < 1n || input.appLogIndex > UINT64_MAX) {
+    throw new Error(`computeConsensusEntryHash: appLogIndex out of uint64 [1..2^64-1] bounds`);
+  }
+  if (typeof input.raftTerm !== "bigint" || input.raftTerm < 0n || input.raftTerm > UINT64_MAX) {
+    throw new Error(`computeConsensusEntryHash: raftTerm out of uint64 [0..2^64-1] bounds`);
+  }
+  if (input.canonicalizationVersion !== 1 && input.canonicalizationVersion !== 2) {
+    throw new Error(`computeConsensusEntryHash: invalid canonicalizationVersion`);
+  }
+  if (!/^[0-9a-f]{64}$/.test(input.payloadHash)) {
+    throw new Error(`computeConsensusEntryHash: payloadHash must be 64-char lowercase hex`);
+  }
+  if (!Number.isSafeInteger(input.committedAtSeconds) || input.committedAtSeconds < 0) {
+    throw new Error(`computeConsensusEntryHash: invalid committedAtSeconds ${String(input.committedAtSeconds)}`);
+  }
+
+  const preimage = [
+    "web3user-consensus-entry-v1\n",
+    encodeConsensusField("clusterId", clusterId),
+    encodeConsensusField("epochId", epochId),
+    encodeConsensusField("epochHeight", String(input.epochHeight)),
+    encodeConsensusField("appLogIndex", input.appLogIndex.toString(10)),
+    encodeConsensusField("raftTerm", input.raftTerm.toString(10)),
+    encodeConsensusField("commandType", commandType),
+    encodeConsensusField("proposalId", proposalId),
+    encodeConsensusField("canonicalizationVersion", String(input.canonicalizationVersion)),
+    encodeConsensusField("payloadHash", input.payloadHash),
+    encodeConsensusField("committedAtSeconds", String(input.committedAtSeconds)),
+  ].join("");
+
+  return sha256(preimage);
 }
 
 // ============================================================================
@@ -303,6 +607,152 @@ function freezeState(state: ApplicationState): ApplicationState {
   return Object.freeze(state);
 }
 
+function validateCanonicalIdentityInputs(
+  clusterId: string,
+  policyId: string,
+  windowType: string,
+  windowStart: number,
+): string {
+  if (typeof clusterId !== "string" || clusterId.trim().length === 0) {
+    throw new StateMachineError(
+      "Canonical accumulator identity requires a non-empty clusterId",
+      "INVALID_CANONICAL_IDENTITY",
+    );
+  }
+  if (typeof policyId !== "string" || policyId.trim().length === 0) {
+    throw new StateMachineError(
+      "Canonical accumulator identity requires a non-empty policyId",
+      "INVALID_CANONICAL_IDENTITY",
+    );
+  }
+  if (typeof windowStart !== "number" || !Number.isSafeInteger(windowStart) || windowStart < 0) {
+    throw new StateMachineError(
+      `Canonical accumulator identity requires a non-negative safe-integer windowStart; received ${String(windowStart)}`,
+      "INVALID_CANONICAL_IDENTITY",
+    );
+  }
+  return normalizeBudgetWindowType(windowType);
+}
+
+export function getCanonicalAccumulatorKey(
+  clusterId: string,
+  policyId: string,
+  windowType: string,
+  windowStart: number,
+): string {
+  const normType = validateCanonicalIdentityInputs(clusterId, policyId, windowType, windowStart);
+  return `${clusterId}:${policyId}:${normType}:${windowStart}`;
+}
+
+/**
+ * Computes a collision-resistant, fixed 64-character SHA-256 hex `window_id`
+ * from an unambiguous canonical JSON tuple of (clusterId, policyId, windowType, windowStart).
+ * Fits `witness_accumulators.window_id VARCHAR(64)` without truncation.
+ */
+export function computeCanonicalWindowId(
+  clusterId: string,
+  policyId: string,
+  windowType: string,
+  windowStart: number,
+): string {
+  const normType = validateCanonicalIdentityInputs(clusterId, policyId, windowType, windowStart);
+  const canonicalTuple = JSON.stringify([
+    "w3u-window-id-v1",
+    clusterId,
+    policyId,
+    normType,
+    windowStart,
+  ]);
+  return sha256(canonicalTuple);
+}
+
+export function parseAndValidatePolicyDefinition(
+  policyId: string,
+  revision: number,
+  definitionJson: string,
+  expectedPolicyHash?: string,
+): { doc: PolicyDefinitionDocument; windowLimits: Map<string, bigint> } {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(definitionJson);
+  } catch (err) {
+    throw new InvalidCommandPayloadError(
+      "POLICY_UPDATE",
+      `definitionJson is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new InvalidCommandPayloadError("POLICY_UPDATE", "definitionJson must be a JSON object");
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.schemaVersion !== 1) {
+    throw new InvalidCommandPayloadError(
+      "POLICY_UPDATE",
+      `Unsupported policy definition schemaVersion: ${String(obj.schemaVersion)}`,
+    );
+  }
+  if (obj.policyId !== policyId) {
+    throw new InvalidCommandPayloadError(
+      "POLICY_UPDATE",
+      `definitionJson.policyId '${String(obj.policyId)}' does not match '${policyId}'`,
+    );
+  }
+  if (obj.revision !== revision) {
+    throw new InvalidCommandPayloadError(
+      "POLICY_UPDATE",
+      `definitionJson.revision (${String(obj.revision)}) does not match (${revision})`,
+    );
+  }
+  if (!obj.windowLimits || typeof obj.windowLimits !== "object" || Array.isArray(obj.windowLimits)) {
+    throw new InvalidCommandPayloadError("POLICY_UPDATE", "definitionJson.windowLimits must be an object");
+  }
+  const limitsMap = new Map<string, bigint>();
+  const normalizedLimits: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj.windowLimits as Record<string, unknown>)) {
+    if (v === undefined) continue;
+    let normType: string;
+    try {
+      normType = normalizeBudgetWindowType(k);
+    } catch (err) {
+      throw new InvalidCommandPayloadError(
+        "POLICY_UPDATE",
+        err instanceof Error ? err.message : `Invalid windowLimits key: ${k}`,
+      );
+    }
+    if (typeof v !== "string" || !/^\d+$/.test(v)) {
+      throw new InvalidCommandPayloadError(
+        "POLICY_UPDATE",
+        `windowLimits.${k} must be a non-negative integer string`,
+      );
+    }
+    limitsMap.set(normType, BigInt(v));
+    normalizedLimits[normType] = v;
+  }
+  if (limitsMap.size === 0) {
+    throw new InvalidCommandPayloadError(
+      "POLICY_UPDATE",
+      "definitionJson.windowLimits must specify at least one HOURLY or DAILY limit",
+    );
+  }
+  const canonicalDoc: PolicyDefinitionDocument = {
+    schemaVersion: 1,
+    policyId,
+    revision,
+    windowLimits: normalizedLimits as PolicyDefinitionDocument["windowLimits"],
+  };
+  if (expectedPolicyHash !== undefined) {
+    const computed = computeCanonicalPayloadHash(canonicalDoc, 2);
+    const rawComputed = computeCanonicalPayloadHash(raw, 2);
+    if (expectedPolicyHash !== computed && expectedPolicyHash !== rawComputed) {
+      throw new InvalidCommandPayloadError(
+        "POLICY_UPDATE",
+        `policyHash '${expectedPolicyHash}' does not match canonical definitionJson digest`,
+      );
+    }
+  }
+  return { doc: canonicalDoc, windowLimits: limitsMap };
+}
+
 // ============================================================================
 // Initial State Factory
 // ============================================================================
@@ -324,6 +774,7 @@ export function createInitialState(clusterId = "default-cluster"): ApplicationSt
     committedTickets: new ReadonlyFrozenMap<string, CommittedTicketRecord>(),
     revokedAuthorizations: new ReadonlyFrozenSet<string>(),
     policies: new ReadonlyFrozenMap<string, PolicyRecord>(),
+    budgetAccumulators: new ReadonlyFrozenMap<string, BudgetAccumulatorRecord>(),
     appliedProposals: new ReadonlyFrozenMap<string, bigint>(),
     appliedIndices: new ReadonlyFrozenMap<bigint, AppliedIndexRecord>(),
     retentionFloorIndex: 1n,
@@ -900,6 +1351,42 @@ export class ConsensusStateMachine {
       );
     }
 
+    let parsedLimits: Map<string, bigint> | null = null;
+    if (p.definitionJson !== undefined && p.definitionJson !== "{}") {
+      const validated = parseAndValidatePolicyDefinition(
+        p.policyId,
+        p.revision,
+        p.definitionJson,
+        p.policyHash,
+      );
+      parsedLimits = validated.windowLimits;
+    }
+
+    const nextAccumulators = new Map(state.budgetAccumulators);
+    if (parsedLimits) {
+      for (const [accKey, acc] of state.budgetAccumulators.entries()) {
+        if (acc.clusterId === state.clusterId && acc.policyId === p.policyId) {
+          const newLimit = parsedLimits.get(acc.windowType);
+          if (newLimit !== undefined) {
+            if (newLimit < acc.cumulativeSpent) {
+              throw new InvalidCommandPayloadError(
+                "POLICY_UPDATE",
+                `POLICY_LIMIT_BELOW_COMMITTED_OR_HELD: policy '${p.policyId}' rev ${p.revision} limit ${newLimit.toString()} < committed ${acc.cumulativeSpent.toString()} on '${accKey}'`,
+              );
+            }
+            nextAccumulators.set(
+              accKey,
+              Object.freeze({
+                ...acc,
+                policyRevision: p.revision,
+                maxLimit: newLimit,
+              }),
+            );
+          }
+        }
+      }
+    }
+
     // F-02: Freeze individual PolicyRecord instance
     const policyRecord: PolicyRecord = Object.freeze({
       policyId: p.policyId,
@@ -922,6 +1409,7 @@ export class ConsensusStateMachine {
     const nextState: ApplicationState = {
       ...state,
       policies: new ReadonlyFrozenMap(nextPolicies),
+      budgetAccumulators: new ReadonlyFrozenMap(nextAccumulators),
       lastAppliedAppIndex: entry.appLogIndex,
       lastAppliedRaftTerm: entry.raftTerm,
       lastPhysicalCursor: { ...entry.physicalCursor },
@@ -1015,6 +1503,54 @@ export class ConsensusStateMachine {
     const nextTickets = new Map(state.committedTickets);
     nextTickets.set(p.ticketId, ticketRecord);
 
+    const nextAccumulators = new Map(state.budgetAccumulators);
+    if (p.budgetWindows) {
+      for (const bw of p.budgetWindows) {
+        let winType: string;
+        try {
+          winType = normalizeBudgetWindowType(bw.windowType);
+        } catch (err) {
+          throw new InvalidCommandPayloadError(
+            "TICKET_COMMIT",
+            err instanceof Error ? err.message : `Invalid budgetWindows.windowType: ${String(bw.windowType)}`,
+          );
+        }
+        if (!Number.isSafeInteger(bw.windowStart) || bw.windowStart < 0) {
+          throw new InvalidCommandPayloadError("TICKET_COMMIT", `Invalid budgetWindows.windowStart: ${String(bw.windowStart)}`);
+        }
+        if (typeof bw.cumulativeSpentAfter !== "bigint" || bw.cumulativeSpentAfter < 0n) {
+          throw new InvalidCommandPayloadError("TICKET_COMMIT", "budgetWindows.cumulativeSpentAfter must be a non-negative bigint");
+        }
+        if (bw.maxLimit !== undefined && (typeof bw.maxLimit !== "bigint" || bw.maxLimit < bw.cumulativeSpentAfter)) {
+          throw new InvalidCommandPayloadError(
+            "TICKET_COMMIT",
+            "budgetWindows.maxLimit must be a bigint >= cumulativeSpentAfter",
+          );
+        }
+        const key = getCanonicalAccumulatorKey(state.clusterId, p.policyId, winType, bw.windowStart);
+        const prior = nextAccumulators.get(key);
+        if (prior && bw.cumulativeSpentAfter < prior.cumulativeSpent) {
+          throw new InvalidCommandPayloadError(
+            "TICKET_COMMIT",
+            `Budget accumulator regression for '${key}': ${bw.cumulativeSpentAfter.toString()} < ${prior.cumulativeSpent.toString()}`,
+          );
+        }
+        const resolvedMaxLimit = bw.maxLimit ?? prior?.maxLimit;
+        nextAccumulators.set(
+          key,
+          Object.freeze({
+            clusterId: state.clusterId,
+            policyId: p.policyId,
+            policyRevision: p.policyRevision,
+            windowType: winType,
+            windowStart: bw.windowStart,
+            cumulativeSpent: bw.cumulativeSpentAfter,
+            ...(resolvedMaxLimit !== undefined ? { maxLimit: resolvedMaxLimit } : {}),
+          }),
+        );
+      }
+    }
+
     const { nextProposals, nextIndices } = this.recordAppliedEntry(
       state,
       entry,
@@ -1025,6 +1561,7 @@ export class ConsensusStateMachine {
     const nextState: ApplicationState = {
       ...state,
       committedTickets: new ReadonlyFrozenMap(nextTickets),
+      budgetAccumulators: new ReadonlyFrozenMap(nextAccumulators),
       lastSequenceNumber: allocatedSeq,
       lastAppliedAppIndex: entry.appLogIndex,
       lastAppliedRaftTerm: entry.raftTerm,

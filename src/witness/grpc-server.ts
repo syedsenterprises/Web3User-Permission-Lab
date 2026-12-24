@@ -45,6 +45,12 @@ export interface GrpcServerOptions {
   onHealthListening?: (port: number) => void;
   /** 5I.54: Bounded timeout in ms for /readyz database health check (default 1500). */
   healthCheckTimeoutMs?: number;
+  /** BLK-05: Optional consensus cross-store recovery check executed before readiness and listener bind. */
+  consensusRecoveryCheck?: () => Promise<{ ready: boolean; status: string; reason?: string }>;
+  /** BLK-05 Phase 3B-2E: Explicit consensus mode ('pg-only' default or 'etcd-consensus'). */
+  consensusMode?: "pg-only" | "etcd-consensus";
+  /** BLK-05 Phase 3B-2E: Bounded etcd health check for /readyz when etcd-consensus is active. */
+  etcdHealthCheck?: () => Promise<boolean>;
 }
 
 export interface ServerReadinessStatus {
@@ -58,6 +64,10 @@ export interface ServerReadinessStatus {
 
 export interface ServerHealthStatus extends ServerReadinessStatus {
   databaseAvailable: boolean;
+  etcdAvailable?: boolean;
+  reservationStateReconciled: boolean;
+  historicalReceiptsAvailable: boolean;
+  auditHistoryComplete: boolean;
 }
 
 export type DependencyCloseState = "not_applicable" | "pending" | "closed" | "failed";
@@ -158,6 +168,10 @@ export async function startGrpcWitnessServer(
         ...base,
         ready: false,
         databaseAvailable: false,
+        ...(typeof options.etcdHealthCheck === "function" ? { etcdAvailable: false } : {}),
+        reservationStateReconciled: false,
+        historicalReceiptsAvailable: false,
+        auditHistoryComplete: false,
       };
     }
     const pool = typeof options.serviceImpl.getPool === "function" ? options.serviceImpl.getPool() : null;
@@ -181,10 +195,72 @@ export async function startGrpcWitnessServer(
         if (timer) clearTimeout(timer);
       }
     }
+    let etcdAvailable = true;
+    if (typeof options.etcdHealthCheck === "function") {
+      let etcdTimer: NodeJS.Timeout | null = null;
+      try {
+        const etcdPromise = Promise.resolve(options.etcdHealthCheck()).then(
+          (ok) => Boolean(ok),
+          () => false,
+        );
+        const timeoutPromise = new Promise<boolean>((resolve) => {
+          etcdTimer = setTimeout(() => resolve(false), dbCheckTimeoutMs);
+          etcdTimer.unref?.();
+        });
+        etcdAvailable = await Promise.race([etcdPromise, timeoutPromise]);
+      } catch {
+        etcdAvailable = false;
+      } finally {
+        if (etcdTimer) clearTimeout(etcdTimer);
+      }
+    }
+    let reservationStateReconciled = true;
+    let historicalReceiptsAvailable = true;
+    let auditHistoryComplete = true;
+    if (databaseAvailable && pool && typeof pool.query === "function") {
+      let recTimer: NodeJS.Timeout | null = null;
+      try {
+        const recQuery = Promise.resolve(
+          pool.query(
+            `SELECT
+               COALESCE(SUM(CASE WHEN recovery_fenced = TRUE AND operator_reconciled = FALSE THEN 1 ELSE 0 END), 0)::int AS fenced_unreconciled,
+               COALESCE(SUM(CASE WHEN quarantine_detail_status = 'PARTIAL_UNKNOWN_PRE_SNAPSHOT' THEN 1 ELSE 0 END), 0)::int AS partial_quarantine
+             FROM witness_accumulators`,
+          ),
+        ).then(
+          (res) => res?.rows?.[0] ?? null,
+          () => null,
+        );
+        const recTimeout = new Promise<null>((resolve) => {
+          recTimer = setTimeout(() => resolve(null), dbCheckTimeoutMs);
+          recTimer.unref?.();
+        });
+        const row = await Promise.race([recQuery, recTimeout]);
+        if (row && typeof row === "object") {
+          const fencedCount = Number((row as Record<string, unknown>).fenced_unreconciled ?? 0);
+          const partialCount = Number((row as Record<string, unknown>).partial_quarantine ?? 0);
+          if (Number.isFinite(fencedCount) && fencedCount > 0) {
+            reservationStateReconciled = false;
+          }
+          if (Number.isFinite(partialCount) && partialCount > 0) {
+            historicalReceiptsAvailable = false;
+            auditHistoryComplete = false;
+          }
+        }
+      } catch {
+        // Ignore on mock pools or pre-Migration-009 schemas.
+      } finally {
+        if (recTimer) clearTimeout(recTimer);
+      }
+    }
     return {
       ...base,
-      ready: base.ready && databaseAvailable,
+      ready: base.ready && databaseAvailable && etcdAvailable,
       databaseAvailable,
+      ...(typeof options.etcdHealthCheck === "function" ? { etcdAvailable } : {}),
+      reservationStateReconciled,
+      historicalReceiptsAvailable,
+      auditHistoryComplete,
     };
   };
 
@@ -298,7 +374,11 @@ export async function startGrpcWitnessServer(
                 shuttingDown: h.shuttingDown,
                 admissionAccepting: h.admissionAccepting,
                 databaseAvailable: h.databaseAvailable,
+                ...(h.etcdAvailable !== undefined ? { etcdAvailable: h.etcdAvailable } : {}),
                 revocationReady: h.revocation ? h.revocation.ready : true,
+                reservationStateReconciled: h.reservationStateReconciled,
+                historicalReceiptsAvailable: h.historicalReceiptsAvailable,
+                auditHistoryComplete: h.auditHistoryComplete,
               }),
             );
           } catch {
@@ -327,8 +407,33 @@ export async function startGrpcWitnessServer(
       });
     }
 
-    // Step 1: Execute Startup Outbox Reconciliation Sweep & Start Periodic Lease Sweeper
-    await options.serviceImpl.startupOutboxReconciliationSweep();
+    // Step 1: Execute Startup Outbox Reconciliation Sweep & Consensus Cross-Store Recovery
+    if (options.consensusMode === "etcd-consensus") {
+      if (typeof options.consensusRecoveryCheck !== "function") {
+        throw new Error(
+          "consensusRecoveryCheck is required when consensusMode is 'etcd-consensus'",
+        );
+      }
+      // In etcd-consensus mode, cross-store recovery MUST run BEFORE startup outbox reconciliation
+      // so committed etcd proposals are projected to PostgreSQL before expired leases are inspected.
+      const recovery = await options.consensusRecoveryCheck();
+      if (!recovery.ready) {
+        throw new Error(
+          `Consensus cross-store recovery failed (${recovery.status}): ${recovery.reason ?? "unresolved"}`,
+        );
+      }
+      await options.serviceImpl.startupOutboxReconciliationSweep();
+    } else {
+      await options.serviceImpl.startupOutboxReconciliationSweep();
+      if (typeof options.consensusRecoveryCheck === "function") {
+        const recovery = await options.consensusRecoveryCheck();
+        if (!recovery.ready) {
+          throw new Error(
+            `Consensus cross-store recovery failed (${recovery.status}): ${recovery.reason ?? "unresolved"}`,
+          );
+        }
+      }
+    }
     startupReconciliationComplete = true;
     if (!options.disableLeaseSweeper && typeof options.serviceImpl.startLeaseSweeper === "function") {
       options.serviceImpl.startLeaseSweeper();

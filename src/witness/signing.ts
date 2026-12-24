@@ -219,6 +219,7 @@ export function formatCanonicalPreimage(
 
 export interface WitnessSigner {
   signReceipt(preimage: string, fencingGeneration: number): Promise<{ signatureHex: string; generation: number }>;
+  signManifest?(canonicalManifestPreimage: string): Promise<{ signatureHex: string; publicKeyHex: string; keyFingerprint: string }>;
   getPublicKeyHex(): string;
   getPublicKeyPem?(): string;
   getWitnessId(): string;
@@ -296,6 +297,22 @@ export class LocalEd25519WitnessSigner implements WitnessSigner {
     return {
       signatureHex: signatureBuffer.toString("hex").toLowerCase(),
       generation: fencingGeneration,
+    };
+  }
+
+  async signManifest(
+    canonicalManifestPreimage: string,
+  ): Promise<{ signatureHex: string; publicKeyHex: string; keyFingerprint: string }> {
+    if (this.state === "CLOSED") {
+      throw new Error("Cannot sign manifest: signer is closed");
+    }
+    const signatureBuffer = sign(null, Buffer.from(canonicalManifestPreimage, "utf8"), this.privateKey);
+    const pubHex = this.getPublicKeyHex();
+    const fpHex = createHash("sha256").update(Buffer.from(pubHex, "hex")).digest("hex").toLowerCase();
+    return {
+      signatureHex: signatureBuffer.toString("hex").toLowerCase(),
+      publicKeyHex: pubHex,
+      keyFingerprint: fpHex,
     };
   }
 

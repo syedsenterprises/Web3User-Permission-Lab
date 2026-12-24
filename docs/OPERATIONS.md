@@ -576,3 +576,69 @@ Unrestricted production remains **NO-GO** until all remaining blockers are close
 - [ ] `BLK-09`: 24-hour HA Prometheus operational baseline (`operationalBaselineVerified: true`).
 - [ ] `BLK-10`: Independent external commercial security audit (`0` unresolved Critical/High).
 - [ ] `BLK-11`: Public SDK / hosted production API release with `BLK-02` enforced.
+
+---
+
+## 9. Pre-Migration 007 Operator Procedure (BLK-05 Phase 3B-1.1)
+
+Migration `007_blk05_policy_and_accumulators.sql` is strictly fail-closed: it never invents default `cluster_id`, `policy_id`, or `policy_revision` values, never infers governing revisions from `MAX(witness_tickets.policy_revision)` or `max_limit` matching, and never merges or resets balances.
+
+1. **Snapshot Pre-Migration Balances:**
+   ```sql
+   SELECT COUNT(*) AS row_count,
+          COALESCE(SUM(current_amount), 0) AS total_current,
+          COALESCE(SUM(held_amount), 0) AS total_held,
+          COALESCE(SUM(max_limit), 0) AS total_max_limit
+   FROM witness_accumulators;
+   ```
+2. **Audit Legacy Accumulator Lineage:**
+   - Identify any zero-ticket or NULL-policy accumulators:
+     ```sql
+     SELECT a.window_id, a.window_type, a.window_start, a.current_amount, a.held_amount
+     FROM witness_accumulators a
+     LEFT JOIN witness_tickets t ON t.window_id = a.window_id
+     GROUP BY a.window_id, a.window_type, a.window_start, a.current_amount, a.held_amount
+     HAVING COUNT(DISTINCT t.policy_id) FILTER (WHERE t.policy_id IS NOT NULL) <> 1
+         OR COUNT(*) FILTER (WHERE t.policy_id IS NULL) > 0;
+     ```
+   - Identify any accumulators spanning multiple `cluster_id`s via `witness_tickets JOIN witness_raft_state`.
+3. **Prepare `witness_policies`:**
+   - Pre-create `witness_policies` (`CREATE TABLE IF NOT EXISTS ...` matching Migration `007`) and insert the authoritative active revision (`schemaVersion: 1`, `policyId`, `revision`, `windowLimits`, canonical `policy_hash`) for every `(cluster_id, policy_id)` present in legacy accumulators.
+4. **Prepare `witness_accumulator_migration_map` for Unmapped or Ambiguous Rows:**
+   - Pre-create `witness_accumulator_migration_map (window_id, cluster_id, policy_id, policy_revision)` and insert explicit operator-verified mappings for every zero-ticket row (including zero-spend rows) and every multi-policy or multi-cluster row flagged in Step 2.
+5. **Apply Migration 007 & Verify Post-Migration Balances:**
+   - Execute `007_blk05_policy_and_accumulators.sql` inside its transaction.
+   - Re-run the Step 1 aggregate query and confirm `row_count`, `total_current`, `total_held`, and `total_max_limit` match pre-migration totals identically, and verify `cluster_id`, `policy_id`, and `policy_revision` are non-null across all rows.
+6. **Multi-Policy Runtime Contract:**
+   - Single-policy `BLK-02` `pg-only` deployments keep `enableStrictAuthoritativePolicyInPgOnly: false` (default).
+   - Multi-policy deployments on Migration 007 databases **must** set `enableStrictAuthoritativePolicyInPgOnly: true`; otherwise `ReserveTicket` fails closed with `MULTI_POLICY_REQUIRES_STRICT_AUTHORITATIVE_POLICY` once a second `policy_id` is encountered.
+
+---
+
+## 10. Fresh Provisioning & Ordered Migration Procedure (`BLK-05` / Gate B Stage 1 + Stage 2A Migration 015)
+
+### 10.1 Fresh Database Provisioning
+For a **brand-new empty database or PostgreSQL schema**:
+1. Programmatically via `PostgresWitnessStore`:
+   - Call `await store.initializeBlk05Schema()` (or `await store.initializeSchema({ blk05Complete: true, requireMigrationHistory: true })`).
+   - `startWitnessDaemon` with `consensusMode: "etcd-consensus"` invokes `store.initializeSchema({ blk05Complete: true, allowProvisioningResume: false, requireMigrationHistory: true })` automatically on startup under a schema-scoped PostgreSQL session advisory lock.
+   - When `witness_epochs` does not yet exist in `current_schema()`, it executes `schema.sql`, creates `witness_schema_migrations`, commits the baseline record (`000_schema_baseline.sql`), then applies every migration in `ORDERED_BLK05_MIGRATIONS` (`004_d3_consensus_persistence.sql` through `015_blk05_stage2_etcd_ownership_binding.sql`) atomically with its `witness_schema_migrations` record in the same transaction, and verifies all tables, constraints, partial unique indexes, triggers, and ordered migration history via `verifyBlk05GateBSchema(client, { requireMigrationHistory: true })`.
+2. Manually via `psql` / SQL files:
+   - Execute `src/witness/schema.sql`, create `witness_schema_migrations (migration_name VARCHAR(128) PRIMARY KEY, applied_at_seconds BIGINT NOT NULL CHECK (applied_at_seconds >= 0))`, record `000_schema_baseline.sql`, and execute each migration `004` through `015` in strict numeric order atomically alongside its `witness_schema_migrations` row.
+
+### 10.2 Upgrading an Existing Database (`006`/`007` -> `015`)
+Auto-migration over an already-populated database is **prohibited** to prevent accidental mutation of live balances or pre-007 accumulators:
+- If `initializeBlk05Schema()` (or `etcd-consensus` daemon startup) detects an existing `witness_epochs` table without Migration `015` tables/columns/triggers or without complete ordered `witness_schema_migrations` history (`000_schema_baseline.sql` + `004`..`015`), it fails closed with `SCHEMA_MIGRATION_REQUIRED`.
+- Operators upgrading an existing database must:
+  1. If currently below Migration `007`, complete the **Section 9 Pre-Migration 007 Operator Procedure** first.
+  2. Apply each missing migration in strict numeric order (`004` -> ... -> `015`), inspecting each transaction before continuing, and ensure `witness_schema_migrations` records `000_schema_baseline.sql` and `004`..`015` in monotonic timestamp order.
+  3. Confirm readiness with `await store.verifyBlk05GateBSchema(undefined, { requireMigrationHistory: true })`.
+
+### 10.3 Migration `014` & `015` Rollback Behavior
+- `014_blk05_gate_b_recovery_fencing.rollback.sql` inspects `current_schema()` and **refuses rollback** (`ROLLBACK_BLOCKED`) whenever monotonic Gate B evidence exists (`RECOVERY_V2` / `max_etcd_generation_seen > 0` execution locks, boundary-fenced accumulators with `recovery_fence_intent_id IS NOT NULL`, `witness_recovery_op_auth_consumptions` rows, or nullable `ARCHIVED_RECEIPT_RECONCILED` placeholder quarantine records), unless `SET LOCAL blk05.allow_destructive_rollback = 'true'` is explicitly set.
+- `015_blk05_stage2_etcd_ownership_binding.rollback.sql` inspects `current_schema()` and **unconditionally refuses rollback** (`ROLLBACK_PROHIBITED_IMMUTABLE_EVIDENCE`, ignoring any `blk05.allow_destructive_rollback` GUC) whenever **any** row exists in `witness_recovery_provenance_reattestations`, `witness_recovery_attempt_events`, or `witness_recovery_lock_pg_events`, or any Stage 2 (`015`) column/status is populated on `witness_etcd_recovery_intents`, `witness_recovery_execution_locks`, `witness_recovery_op_auth_consumptions`, or `witness_epochs`. On an unused `015` schema (or a `014` schema where `015` was never applied), it rolls back cleanly to `014` (or no-ops) while preserving `011`–`014` invariants.
+
+### 10.4 Stage 2A Dormant Boundary & Mandatory Stage 2 Synchronization Invariant
+- **Stage 2A Dormant Enforcement (`Migration 015`):** Migration `015` keeps `RECOVERY_V2` inactive and blocks Stage 2 OpAuth signature bundles, Stage 2 lock lease bundles, `witness_recovery_attempt_events` writes, `witness_recovery_provenance_reattestations` writes, `PROVENANCE_HOLD`, `SUPERSEDED_FORWARD_RECOVERY`, and `supersedes_intent_id` at the PostgreSQL trigger layer (`STAGE2_VERIFIER_BOUNDARY_REQUIRED`, zero GUC bypasses). `witness_recovery_lock_pg_events` enforces `pg_trigger_depth() >= 2` (blocking top-level `INSERT`s inside the `BEFORE INSERT` trigger, which execute at depth 1) plus live lock-row consistency as defense-in-depth only (`pg_temp` trigger paths remain possible until Migration `016` revokes `INSERT`/`TEMP`). PostgreSQL does not verify Ed25519 signatures natively; `verifier_session_user` / `recorded_by_role` are forensic metadata only, and `web3user_verifier` compromise remains a critical residual trust-boundary risk once introduced in Migration `016` (mitigated by offline root-key audit and operator-side verifier isolation).
+- **Pre-`BEGIN` Session Lock (Gate B Stage 2, Unauthorized in Stage 1/2A):** Every future Stage 2 `RECOVERY_V2` lock creation, transition, renewal, release, or generation mutation method that uses `SERIALIZABLE` transactions **must** acquire `acquireClusterRecoverySyncSessionLock(client, clusterId)` **before** opening `BEGIN ISOLATION LEVEL SERIALIZABLE`, and release it in `finally` on the same `pg.PoolClient` via `releaseClusterRecoverySyncSessionLock(client, syncLockKey)` (destroying the client via `client.release(!lockHealthy)` if unlock fails).
+- **Triggers Are Supplementary Only:** Migration `014`'s `BEFORE INSERT` and `BEFORE UPDATE` triggers on `witness_recovery_execution_locks` (`witness_acquire_cluster_recovery_sync_lock`, using `pg_advisory_xact_lock`) are supplementary database-level protection and **not** a replacement for the pre-`BEGIN` session lock. In PostgreSQL `SERIALIZABLE`, a transaction's MVCC snapshot is fixed at its first statement before a `BEFORE INSERT`/`UPDATE` trigger executes `pg_advisory_xact_lock()`, so relying solely on the trigger would allow a `RECOVERY_V2` transaction racing behind a concurrent Legacy transaction to observe a stale pre-commit snapshot.

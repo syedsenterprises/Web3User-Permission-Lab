@@ -400,9 +400,12 @@ describe("Milestone 13-D Phase D3: Stage 2-A.2 Real etcd Single-Node Integration
         "expected-payload"
       );
 
-      // Without deadline expiration or authoritative fencing, must remain INDETERMINATE
+      // Without authoritative server-side fencing, missing key must remain fail-closed INDETERMINATE
       expect(result.status).toBe("INDETERMINATE");
-      expect(result.details).toContain("cannot confirm failure");
+      expect(result.observedRevision).toBeUndefined();
+      expect(result.existingValue).toBeUndefined();
+      expect(result.details).toMatch(/cannot prove non-commit/i);
+      expect(result.details).toMatch(/atomic server-side fence/i);
     });
 
     it("demonstrates authoritative proposal-specific fencing permanently invalidating an in-flight proposal", async () => {

@@ -357,7 +357,7 @@ describe("Milestone 13-D Phase D3: Stage 2-A etcd Client Adapter Foundation", ()
       // Without deadline expiration proof, a missing key is not confirmed failed
       const recovery = await adapter.recoverAmbiguousTxn(probeKey, "some-payload");
       expect(recovery.status).toBe("INDETERMINATE");
-      expect(recovery.details).toContain("cannot confirm failure before deadline expiration");
+      expect(recovery.details).toContain("atomic server-side fence required");
 
       await adapter.close();
     });
@@ -371,21 +371,21 @@ describe("Milestone 13-D Phase D3: Stage 2-A etcd Client Adapter Foundation", ()
         originalTxnDeadlineMs: 3000, // 3000ms deadline -> still in flight!
       });
       expect(recovery.status).toBe("INDETERMINATE");
-      expect(recovery.details).toContain("cannot confirm failure");
+      expect(recovery.details).toContain("atomic server-side fence required");
 
       await adapter.close();
     });
 
-    it("recovers CONFIRMED_FAILED when probe key does not exist and deadline has expired", async () => {
+    it("returns INDETERMINATE even when original client deadline has elapsed (no deadline heuristic)", async () => {
       const adapter = new EtcdClientAdapter({ endpoints: [endpoint] });
       const probeKey = "/consensus/log/epoch-10/00000100-expired";
 
       const recovery = await adapter.recoverAmbiguousTxn(probeKey, "some-payload", {
         originalTxnTimestamp: Date.now() - 5000, // 5s ago
-        originalTxnDeadlineMs: 2000, // 2s deadline -> expired 3s ago!
+        originalTxnDeadlineMs: 2000, // 2s client deadline elapsed -> still INDETERMINATE without server fence
       });
-      expect(recovery.status).toBe("CONFIRMED_FAILED");
-      expect(recovery.details).toContain("expired");
+      expect(recovery.status).toBe("INDETERMINATE");
+      expect(recovery.details).toContain("atomic server-side fence required");
 
       await adapter.close();
     });

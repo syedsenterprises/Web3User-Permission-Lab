@@ -17,9 +17,24 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import pg from "pg";
+import type { WitnessSigner } from "./signing.js";
+import {
+  assertEquivalentOrThrowManifestConflict,
+  buildContentAddressedManifestKey,
+  parseAndValidateCanonicalManifestFile,
+  signExternalCheckpointV1,
+  signSnapshotManifestV1,
+  verifySignedManifestAgainstTrust,
+  SnapshotManifestError,
+  type AuthorizedEpochKey,
+  type ExternalCheckpointProvider,
+  type QuarantinedTicketRecoveryRecord,
+  type SignedSnapshotManifestV1,
+} from "./snapshot-manifest.js";
 import {
   type ApplicationState,
   type AppliedIndexRecord,
+  type BudgetAccumulatorRecord,
   type CommittedTicketRecord,
   type EpochLifecycleState,
   type PolicyRecord,
@@ -34,12 +49,13 @@ import {
   type PersistedSnapshotRecord,
 } from "./consensus-store.js";
 import { calculateCrc32c } from "./cloud-kms-signer.js";
+import { normalizeBudgetWindowType } from "./signing.js";
 
 // ============================================================================
 // Constants & Errors
 // ============================================================================
 
-export const SNAPSHOT_FORMAT_VERSION = 1 as const;
+export const SNAPSHOT_FORMAT_VERSION = 3 as const;
 export const DEFAULT_LEASE_TTL_SECONDS = 600; // 10 minutes
 export const DEFAULT_CLEANUP_GRACE_PERIOD_SECONDS = 3600; // 1 hour
 
@@ -129,7 +145,7 @@ function buildSafeSnapshotId(epochId: string, snapshotIndex: bigint): string {
 // ============================================================================
 
 export interface SerializedSnapshotManifest {
-  readonly formatVersion: 1;
+  readonly formatVersion: 1 | 2 | 3;
   readonly canonicalizationVersion: 1 | 2;
   readonly clusterId: string;
   readonly epochId: string;
@@ -163,6 +179,20 @@ export interface SerializedSnapshotManifest {
   >;
   readonly revokedAuthorizations: ReadonlyArray<string>;
   readonly policies: ReadonlyArray<readonly [string, PolicyRecord]>;
+  readonly budgetAccumulators?: ReadonlyArray<
+    readonly [
+      string,
+      {
+        readonly clusterId?: string;
+        readonly policyId?: string;
+        readonly policyRevision?: number;
+        readonly windowType: string;
+        readonly windowStart: number;
+        readonly cumulativeSpent: string;
+        readonly maxLimit?: string;
+      },
+    ]
+  >;
   readonly appliedProposals: ReadonlyArray<readonly [string, string]>;
   readonly appliedIndices: ReadonlyArray<readonly [string, AppliedIndexRecord]>;
 }
@@ -234,6 +264,24 @@ export function serializeApplicationStateSnapshot(
       return [id, cleanPolicy] as const;
     });
 
+  const budgetAccumulators = Array.from(state.budgetAccumulators.entries())
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(
+      ([key, acc]) =>
+        [
+          key,
+          {
+            clusterId: acc.clusterId,
+            policyId: acc.policyId,
+            policyRevision: acc.policyRevision,
+            windowType: acc.windowType,
+            windowStart: acc.windowStart,
+            cumulativeSpent: acc.cumulativeSpent.toString(),
+            ...(acc.maxLimit !== undefined ? { maxLimit: acc.maxLimit.toString() } : {}),
+          },
+        ] as const
+    );
+
   const appliedProposals = Array.from(state.appliedProposals.entries())
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([propId, idx]) => [propId, idx.toString()] as const);
@@ -262,6 +310,7 @@ export function serializeApplicationStateSnapshot(
     committedTickets,
     revokedAuthorizations,
     policies,
+    budgetAccumulators,
     appliedProposals,
     appliedIndices,
   };
@@ -283,9 +332,20 @@ export function serializeApplicationStateSnapshot(
  * Verifies raw snapshot bytes against a trusted PostgreSQL `PersistedSnapshotRecord`
  * and internal canonical `integrityHash`, then rehydrates a deeply frozen `ApplicationState`.
  */
+export interface SnapshotVerificationOptions {
+  readonly allowLegacyV1?: boolean;
+  readonly allowLegacyV2?: boolean;
+  readonly singlePolicyCutoverContext?: {
+    readonly expectedClusterId: string;
+    readonly policyId: string;
+    readonly policyRevision: number;
+  };
+}
+
 export function verifyAndDeserializeSnapshot(
   bytes: Buffer,
-  expected: PersistedSnapshotRecord
+  expected: PersistedSnapshotRecord,
+  options?: SnapshotVerificationOptions
 ): ApplicationState {
   if (!Buffer.isBuffer(bytes) || bytes.byteLength === 0) {
     throw new SnapshotIntegrityError("Snapshot payload is empty or invalid");
@@ -321,9 +381,33 @@ export function verifyAndDeserializeSnapshot(
     throw new SnapshotIntegrityError("Snapshot envelope missing manifest or integrityHash");
   }
 
-  if (m.formatVersion !== SNAPSHOT_FORMAT_VERSION || expected.formatVersion !== SNAPSHOT_FORMAT_VERSION) {
+  if (
+    (m.formatVersion !== 1 && m.formatVersion !== 2 && m.formatVersion !== 3) ||
+    m.formatVersion !== expected.formatVersion
+  ) {
     throw new SnapshotIntegrityError(
-      `Unsupported snapshot formatVersion: ${String(m.formatVersion)} (expected ${SNAPSHOT_FORMAT_VERSION})`
+      `Unsupported snapshot formatVersion: ${String(m.formatVersion)} (expected ${expected.formatVersion})`
+    );
+  }
+  if (m.formatVersion === 1 && !options?.allowLegacyV1) {
+    throw new SnapshotIntegrityError(
+      "Legacy v1 snapshot lacks budgetAccumulators; cannot restore incomplete budget state",
+      "LEGACY_SNAPSHOT_MISSING_ACCUMULATORS"
+    );
+  }
+  if (m.formatVersion === 2 && !options?.allowLegacyV2 && !options?.singlePolicyCutoverContext) {
+    throw new SnapshotIntegrityError(
+      "Legacy v2 snapshot lacks policyId/policyRevision accumulator identity; explicit singlePolicyCutoverContext or allowLegacyV2 required",
+      "LEGACY_V2_SNAPSHOT_MISSING_POLICY_IDENTITY"
+    );
+  }
+  if (
+    options?.singlePolicyCutoverContext &&
+    m.clusterId !== options.singlePolicyCutoverContext.expectedClusterId
+  ) {
+    throw new SnapshotIntegrityError(
+      `Snapshot clusterId '${m.clusterId}' does not match expected cutover clusterId '${options.singlePolicyCutoverContext.expectedClusterId}'`,
+      "SNAPSHOT_CLUSTER_MISMATCH"
     );
   }
 
@@ -443,6 +527,144 @@ export function verifyAndDeserializeSnapshot(
     policiesMap.set(entry[0], Object.freeze({ ...entry[1] }));
   }
 
+  const validatedAccumulators: Array<readonly [string, BudgetAccumulatorRecord]> = [];
+  if (m.formatVersion === 2 || m.formatVersion === 3) {
+    if (!Array.isArray(m.budgetAccumulators)) {
+      throw new SnapshotIntegrityError(`Snapshot v${m.formatVersion} budgetAccumulators must be an array`);
+    }
+    const seenCanonicalKeys = new Set<string>();
+    for (const entry of m.budgetAccumulators) {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" || !entry[1] || typeof entry[1] !== "object" || Array.isArray(entry[1])) {
+        throw new SnapshotIntegrityError("Malformed budgetAccumulators entry in snapshot");
+      }
+      const [key, acc] = entry;
+      if (typeof acc.windowType !== "string") {
+        throw new SnapshotIntegrityError("Malformed budgetAccumulator windowType in snapshot", "INVALID_BUDGET_WINDOW_TYPE");
+      }
+      let normalizedType: string;
+      try {
+        normalizedType = normalizeBudgetWindowType(acc.windowType);
+      } catch (err) {
+        throw new SnapshotIntegrityError(
+          err instanceof Error ? err.message : `Invalid budgetAccumulator windowType: ${String(acc.windowType)}`,
+          "INVALID_BUDGET_WINDOW_TYPE",
+          err
+        );
+      }
+      if (acc.windowType !== normalizedType) {
+        throw new SnapshotIntegrityError(
+          `Non-canonical budgetAccumulator windowType '${acc.windowType}' (expected '${normalizedType}')`,
+          "NON_CANONICAL_ACCUMULATOR_KEY"
+        );
+      }
+      if (
+        typeof acc.windowStart !== "number" ||
+        !Number.isSafeInteger(acc.windowStart) ||
+        acc.windowStart < 0
+      ) {
+        throw new SnapshotIntegrityError("Malformed budgetAccumulator windowStart in snapshot");
+      }
+
+      let resolvedClusterId: string;
+      let resolvedPolicyId: string;
+      let resolvedPolicyRevision: number;
+      let canonicalKey: string;
+
+      if (m.formatVersion === 3) {
+        if (typeof acc.clusterId !== "string" || acc.clusterId !== m.clusterId) {
+          throw new SnapshotIntegrityError(
+            `Snapshot v3 budgetAccumulator clusterId '${String(acc.clusterId)}' does not match manifest clusterId '${m.clusterId}'`,
+            "SNAPSHOT_CLUSTER_MISMATCH"
+          );
+        }
+        if (typeof acc.policyId !== "string" || acc.policyId.trim().length === 0) {
+          throw new SnapshotIntegrityError("Snapshot v3 budgetAccumulator missing policyId", "MISSING_ACCUMULATOR_POLICY_ID");
+        }
+        if (
+          typeof acc.policyRevision !== "number" ||
+          !Number.isSafeInteger(acc.policyRevision) ||
+          acc.policyRevision < 1
+        ) {
+          throw new SnapshotIntegrityError("Snapshot v3 budgetAccumulator invalid policyRevision", "INVALID_ACCUMULATOR_POLICY_REVISION");
+        }
+        resolvedClusterId = acc.clusterId;
+        resolvedPolicyId = acc.policyId;
+        resolvedPolicyRevision = acc.policyRevision;
+        canonicalKey = `${resolvedClusterId}:${resolvedPolicyId}:${normalizedType}:${acc.windowStart}`;
+        if (key !== canonicalKey) {
+          throw new SnapshotIntegrityError(
+            `Non-canonical budgetAccumulator key '${key}' (expected '${canonicalKey}')`,
+            "NON_CANONICAL_ACCUMULATOR_KEY"
+          );
+        }
+      } else {
+        // formatVersion === 2 explicit compatibility or single-policy cutover mapping
+        const expectedV2Key = `${normalizedType}:${acc.windowStart}`;
+        if (key !== expectedV2Key) {
+          throw new SnapshotIntegrityError(
+            `Non-canonical v2 budgetAccumulator key '${key}' (expected '${expectedV2Key}')`,
+            "NON_CANONICAL_ACCUMULATOR_KEY"
+          );
+        }
+        resolvedClusterId = m.clusterId;
+        if (options?.singlePolicyCutoverContext) {
+          if (
+            typeof options.singlePolicyCutoverContext.policyId !== "string" ||
+            options.singlePolicyCutoverContext.policyId.trim().length === 0 ||
+            !Number.isSafeInteger(options.singlePolicyCutoverContext.policyRevision) ||
+            options.singlePolicyCutoverContext.policyRevision < 1
+          ) {
+            throw new SnapshotIntegrityError(
+              "singlePolicyCutoverContext requires non-empty policyId and positive integer policyRevision",
+              "LEGACY_V2_SNAPSHOT_AMBIGUOUS_MAPPING"
+            );
+          }
+          resolvedPolicyId = options.singlePolicyCutoverContext.policyId;
+          resolvedPolicyRevision = options.singlePolicyCutoverContext.policyRevision;
+        } else {
+          resolvedPolicyId = "legacy-pg-only";
+          resolvedPolicyRevision = 1;
+        }
+        canonicalKey = `${resolvedClusterId}:${resolvedPolicyId}:${normalizedType}:${acc.windowStart}`;
+      }
+
+      if (seenCanonicalKeys.has(canonicalKey)) {
+        throw new SnapshotIntegrityError(
+          `Duplicate canonical budgetAccumulator key '${canonicalKey}'`,
+          m.formatVersion === 2 && options?.singlePolicyCutoverContext
+            ? "LEGACY_V2_SNAPSHOT_AMBIGUOUS_MAPPING"
+            : "DUPLICATE_ACCUMULATOR_KEY"
+        );
+      }
+      seenCanonicalKeys.add(canonicalKey);
+
+      const spent = parseBigIntString(acc.cumulativeSpent, "budgetAccumulator.cumulativeSpent");
+      if (spent < 0n) {
+        throw new SnapshotIntegrityError("Snapshot budgetAccumulator cumulativeSpent cannot be negative");
+      }
+      let maxLimit: bigint | undefined;
+      if (acc.maxLimit !== undefined) {
+        maxLimit = parseBigIntString(acc.maxLimit, "budgetAccumulator.maxLimit");
+        if (maxLimit < spent) {
+          throw new SnapshotIntegrityError("Snapshot budgetAccumulator maxLimit cannot be less than cumulativeSpent");
+        }
+      }
+      validatedAccumulators.push([
+        canonicalKey,
+        Object.freeze({
+          clusterId: resolvedClusterId,
+          policyId: resolvedPolicyId,
+          policyRevision: resolvedPolicyRevision,
+          windowType: normalizedType,
+          windowStart: acc.windowStart,
+          cumulativeSpent: spent,
+          ...(maxLimit !== undefined ? { maxLimit } : {}),
+        }),
+      ]);
+    }
+  }
+  const budgetAccumulatorsMap = new Map<string, BudgetAccumulatorRecord>(validatedAccumulators);
+
   if (!Array.isArray(m.appliedProposals)) {
     throw new SnapshotIntegrityError("Snapshot appliedProposals must be an array");
   }
@@ -486,6 +708,7 @@ export function verifyAndDeserializeSnapshot(
     committedTickets: new ReadonlyFrozenMap(ticketsMap),
     revokedAuthorizations: revokedSet,
     policies: new ReadonlyFrozenMap(policiesMap),
+    budgetAccumulators: new ReadonlyFrozenMap(budgetAccumulatorsMap),
     appliedProposals: new ReadonlyFrozenMap(proposalsMap),
     appliedIndices: new ReadonlyFrozenMap(indicesMap),
     retentionFloorIndex: parseBigIntString(m.retentionFloorIndex, "retentionFloorIndex"),
@@ -513,6 +736,9 @@ export interface SnapshotStorageBackend {
   get(uri: string): Promise<Buffer>;
   delete(uri: string): Promise<void>;
   listObjects(): Promise<ReadonlyArray<StoredSnapshotObject>>;
+  putObjectByKey?(key: string, data: Buffer, expectedSha256Hex: string): Promise<{ byteSize: number }>;
+  getObjectByKey?(key: string): Promise<Buffer>;
+  listObjectsByPrefix?(prefix: string): Promise<ReadonlyArray<{ key: string; modifiedAtMs: number }>>;
 }
 
 /**
@@ -676,6 +902,61 @@ export class PosixSnapshotStorageBackend implements SnapshotStorageBackend {
     walk(this.rootDir);
     return results;
   }
+
+  public async putObjectByKey(
+    key: string,
+    data: Buffer,
+    expectedSha256Hex: string,
+  ): Promise<{ byteSize: number }> {
+    const cleanRel = key.replace(/^\/+/, "");
+    if (cleanRel.includes("..")) {
+      throw new SnapshotError(`Unsafe POSIX key: '${key}'`, "PATH_TRAVERSAL_REJECTED");
+    }
+    const targetPath = path.resolve(this.rootDir, cleanRel);
+    const rootResolved = path.resolve(this.rootDir);
+    if (!targetPath.startsWith(rootResolved + path.sep)) {
+      throw new SnapshotError(`Key escapes rootDir: '${key}'`, "PATH_TRAVERSAL_REJECTED");
+    }
+    return this.putAndVerify(targetPath, data, expectedSha256Hex);
+  }
+
+  public async getObjectByKey(key: string): Promise<Buffer> {
+    const cleanRel = key.replace(/^\/+/, "");
+    if (cleanRel.includes("..")) {
+      throw new SnapshotError(`Unsafe POSIX key: '${key}'`, "PATH_TRAVERSAL_REJECTED");
+    }
+    const targetPath = path.resolve(this.rootDir, cleanRel);
+    return fs.readFileSync(targetPath);
+  }
+
+  public async listObjectsByPrefix(
+    prefix: string,
+  ): Promise<ReadonlyArray<{ key: string; modifiedAtMs: number }>> {
+    const cleanPrefix = prefix.replace(/^\/+/, "");
+    const baseDir = path.resolve(this.rootDir, cleanPrefix);
+    const rootResolved = path.resolve(this.rootDir);
+    if (!baseDir.startsWith(rootResolved)) {
+      throw new SnapshotError(`Prefix escapes rootDir: '${prefix}'`, "PATH_TRAVERSAL_REJECTED");
+    }
+    if (!fs.existsSync(baseDir)) {
+      return [];
+    }
+    const out: Array<{ key: string; modifiedAtMs: number }> = [];
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (entry.isFile()) {
+          const rel = path.relative(rootResolved, full).split(path.sep).join("/");
+          const stat = fs.statSync(full);
+          out.push({ key: rel, modifiedAtMs: stat.mtimeMs });
+        }
+      }
+    };
+    walk(baseDir);
+    return out;
+  }
 }
 
 export interface S3ObjectStorageAdapter {
@@ -774,6 +1055,24 @@ export class S3SnapshotStorageBackend implements SnapshotStorageBackend {
         modifiedAtMs: item.modifiedAtMs,
       };
     });
+  }
+
+  public async putObjectByKey(
+    key: string,
+    data: Buffer,
+    expectedSha256Hex: string,
+  ): Promise<{ byteSize: number }> {
+    return this.putAndVerify(`s3://${this.bucket}/${key.replace(/^\/+/, "")}`, data, expectedSha256Hex);
+  }
+
+  public async getObjectByKey(key: string): Promise<Buffer> {
+    return this.adapter.getObject(key.replace(/^\/+/, ""));
+  }
+
+  public async listObjectsByPrefix(
+    prefix: string,
+  ): Promise<ReadonlyArray<{ key: string; modifiedAtMs: number }>> {
+    return this.adapter.listObjects(prefix.replace(/^\/+/, ""));
   }
 }
 
@@ -1313,6 +1612,234 @@ export class SnapshotManager implements ConsensusSnapshotLoader {
 
     const bytes = await this.storage.get(record.storageUri);
     return verifyAndDeserializeSnapshot(bytes, record);
+  }
+
+  /**
+   * Phase 4C: Crash-safe signed snapshot + manifest publication and optional external checkpoint advancement.
+   * Order: 1) Upload .snap -> 2) Sign & upload .manifest.json -> 3) Verify manifest + .snap -> 4) Advance checkpoint.
+   */
+  public async createAndPublishSignedSnapshot(params: {
+    state: ApplicationState;
+    signer: WitnessSigner;
+    consensusEntryHash: string;
+    epochTrustChainDigest: string;
+    previousManifestSha256Hex?: string;
+    quarantinedTickets?: ReadonlyArray<QuarantinedTicketRecoveryRecord>;
+    signerWitnessId?: string;
+    signerKeyFingerprint?: string;
+    signingGeneration?: number;
+    checkpointProvider?: ExternalCheckpointProvider;
+    expectedPriorCheckpoint?: {
+      readonly minEpochId: string;
+      readonly minEpochHeight: number;
+      readonly minAppLogIndex: string;
+      readonly minChainHeadHash: string;
+    } | null;
+    options?: CreateSnapshotOptions;
+  }): Promise<{
+    record: PersistedSnapshotRecord;
+    manifest: SignedSnapshotManifestV1;
+    manifestSha256Hex: string;
+    manifestKey: string;
+  }> {
+    const opts = params.options ?? {};
+    const record = await this.createAndPublishSnapshot(params.state, opts);
+
+    if (!this.storage.putObjectByKey || !this.storage.getObjectByKey) {
+      throw new SnapshotError("Storage backend does not support manifest object keys", "UNSUPPORTED_BACKEND");
+    }
+
+    const pubHex = params.signer.getPublicKeyHex();
+    const fpHex = params.signerKeyFingerprint ?? createHash("sha256").update(Buffer.from(pubHex, "hex")).digest("hex").toLowerCase();
+    const backendType = this.storage.backendType;
+    if (backendType !== "posix_fs" && backendType !== "s3") {
+      throw new SnapshotError(`Unsupported signed manifest backend '${backendType}'`, "UNSUPPORTED_BACKEND");
+    }
+    const snapObjectKey =
+      backendType === "s3"
+        ? `snapshots/${record.clusterId}/${record.epochId}/${record.snapshotId}.snap`
+        : `${record.clusterId}/${record.epochId}/${record.snapshotId}.snap`;
+
+    const signed = await signSnapshotManifestV1(
+      {
+        manifestVersion: 1,
+        clusterId: record.clusterId,
+        epochId: record.epochId,
+        epochHeight: params.state.epochHeight,
+        snapshotId: record.snapshotId,
+        snapshotIndex: record.snapshotIndex.toString(10),
+        etcdRevision: record.etcdRevision.toString(10),
+        subIndex: record.subIndex,
+        consensusEntryHash: params.consensusEntryHash,
+        snapshotStateChainHeadHash: record.chainHeadHash,
+        snapshotObjectKey: snapObjectKey,
+        storageBackend: backendType,
+        snapshotEnvelopeVersion: 3,
+        canonicalizationVersion: record.canonicalizationVersion,
+        snapshotSha256Hex: record.snapshotHash,
+        snapshotByteSize: Number(record.byteSize),
+        epochTrustChainDigest: params.epochTrustChainDigest,
+        previousManifestSha256Hex: params.previousManifestSha256Hex ?? "",
+        quarantinedTickets: params.quarantinedTickets ?? [],
+        signerWitnessId: params.signerWitnessId ?? params.signer.getWitnessId(),
+        signerKeyFingerprint: fpHex,
+        signingGeneration: params.signingGeneration ?? 1,
+        createdAtSeconds: record.createdAtSeconds,
+      },
+      params.signer,
+    );
+
+    const manifestKey = buildContentAddressedManifestKey(
+      record.clusterId,
+      record.epochId,
+      record.snapshotIndex,
+      signed.manifestSha256Hex,
+    );
+
+    if (opts.onAfterStorageUpload) {
+      // Allow tests to simulate crash before manifest upload if desired via custom hook
+    }
+
+    await this.storage.putObjectByKey(manifestKey, signed.rawBytes, signed.manifestSha256Hex);
+
+    // Step 3: Independently read back and verify manifest before advancing external checkpoint
+    const readBack = await this.storage.getObjectByKey(manifestKey);
+    parseAndValidateCanonicalManifestFile(readBack, signed.manifestSha256Hex);
+
+    // Step 4: Conditional external checkpoint advancement
+    if (params.checkpointProvider) {
+      const nextCheckpoint = await signExternalCheckpointV1(
+        {
+          checkpointVersion: 1,
+          clusterId: record.clusterId,
+          minEpochId: record.epochId,
+          minEpochHeight: params.state.epochHeight,
+          minAppLogIndex: record.snapshotIndex.toString(10),
+          minChainHeadHash: record.chainHeadHash,
+          minConsensusEntryHash: params.consensusEntryHash,
+          manifestDigest: signed.manifestSha256Hex,
+          signerWitnessId: signed.manifest.signerWitnessId,
+          signerKeyFingerprint: signed.manifest.signerKeyFingerprint,
+          signingGeneration: signed.manifest.signingGeneration,
+          issuedAtSeconds: record.createdAtSeconds,
+        },
+        params.signer,
+      );
+      await params.checkpointProvider.advanceCheckpoint({
+        nextCheckpoint,
+        expectedPrior: params.expectedPriorCheckpoint,
+      });
+    }
+
+    return {
+      record,
+      manifest: signed.manifest,
+      manifestSha256Hex: signed.manifestSha256Hex,
+      manifestKey,
+    };
+  }
+
+  /**
+   * Phase 4C: PG-independent manifest discovery & conflict detection.
+   * Fails closed if two manifests at the same snapshotIndex disagree on snapshotSha256Hex or consensusEntryHash.
+   */
+  public async discoverAndVerifyManifests(params: {
+    clusterId: string;
+    epochId: string;
+    authorizedKeys: ReadonlyMap<string, AuthorizedEpochKey>;
+    revokedKeyFingerprints?: ReadonlySet<string>;
+  }): Promise<Array<{ manifest: SignedSnapshotManifestV1; manifestSha256Hex: string; key: string }>> {
+    if (!this.storage.listObjectsByPrefix || !this.storage.getObjectByKey) {
+      throw new SnapshotError("Storage backend does not support manifest discovery", "UNSUPPORTED_BACKEND");
+    }
+    const prefix = `manifests/${params.clusterId}/${params.epochId}/`;
+    const objs = await this.storage.listObjectsByPrefix(prefix);
+    const verified: Array<{ manifest: SignedSnapshotManifestV1; manifestSha256Hex: string; key: string }> = [];
+    const byIndex = new Map<string, SignedSnapshotManifestV1>();
+
+    for (const obj of objs) {
+      if (!obj.key.endsWith(".manifest.json")) continue;
+      const fileName = obj.key.split("/").pop() ?? "";
+      const match = /^(\d{20})-([0-9a-f]{64})\.manifest\.json$/.exec(fileName);
+      if (!match) {
+        throw new SnapshotManifestError(`Malformed manifest filename '${obj.key}'`, "INVALID_MANIFEST_FILENAME");
+      }
+      const [, paddedIdx, expectedDigest] = match;
+      const rawBytes = await this.storage.getObjectByKey(obj.key);
+      const { manifest, manifestSha256Hex } = parseAndValidateCanonicalManifestFile(rawBytes, expectedDigest);
+      if (manifest.clusterId !== params.clusterId || manifest.epochId !== params.epochId) {
+        throw new SnapshotManifestError(
+          `Manifest identity mismatch at '${obj.key}': (${manifest.clusterId}, ${manifest.epochId})`,
+          "MANIFEST_IDENTITY_MISMATCH",
+        );
+      }
+      if (manifest.snapshotIndex.padStart(20, "0") !== paddedIdx) {
+        throw new SnapshotManifestError(`Manifest index filename mismatch at '${obj.key}'`, "MANIFEST_INDEX_MISMATCH");
+      }
+      verifySignedManifestAgainstTrust({
+        manifest,
+        authorizedKeys: params.authorizedKeys,
+        revokedKeyFingerprints: params.revokedKeyFingerprints,
+      });
+
+      const prev = byIndex.get(manifest.snapshotIndex);
+      if (prev) {
+        assertEquivalentOrThrowManifestConflict(prev, manifest);
+        continue; // Identical authenticated state identity
+      }
+      byIndex.set(manifest.snapshotIndex, manifest);
+      verified.push({ manifest, manifestSha256Hex, key: obj.key });
+    }
+
+    verified.sort((a, b) => {
+      const ia = BigInt(a.manifest.snapshotIndex);
+      const ib = BigInt(b.manifest.snapshotIndex);
+      return ia < ib ? -1 : ia > ib ? 1 : 0;
+    });
+    return verified;
+  }
+
+  public async loadAndVerifyFromSignedManifest(
+    manifest: SignedSnapshotManifestV1,
+  ): Promise<{ record: PersistedSnapshotRecord; state: ApplicationState }> {
+    const expectedObjectKey =
+      manifest.storageBackend === "s3"
+        ? `snapshots/${manifest.clusterId}/${manifest.epochId}/${manifest.snapshotId}.snap`
+        : `${manifest.clusterId}/${manifest.epochId}/${manifest.snapshotId}.snap`;
+    if (manifest.snapshotObjectKey !== expectedObjectKey) {
+      throw new SnapshotManifestError(
+        `Manifest snapshotObjectKey '${manifest.snapshotObjectKey}' does not match canonical backend key '${expectedObjectKey}'`,
+        "MANIFEST_OBJECT_KEY_MISMATCH",
+      );
+    }
+    const snapUri = this.storage.buildUri(manifest.clusterId, manifest.epochId, manifest.snapshotId);
+    const bytes = this.storage.getObjectByKey
+      ? await this.storage.getObjectByKey(manifest.snapshotObjectKey)
+      : await this.storage.get(snapUri);
+    const record: PersistedSnapshotRecord = {
+      snapshotId: manifest.snapshotId,
+      clusterId: manifest.clusterId,
+      epochId: manifest.epochId,
+      snapshotIndex: BigInt(manifest.snapshotIndex),
+      snapshotHash: manifest.snapshotSha256Hex,
+      chainHeadHash: manifest.snapshotStateChainHeadHash,
+      etcdRevision: BigInt(manifest.etcdRevision),
+      subIndex: manifest.subIndex,
+      formatVersion: manifest.snapshotEnvelopeVersion,
+      canonicalizationVersion: manifest.canonicalizationVersion,
+      storageBackend: manifest.storageBackend,
+      storageUri: snapUri,
+      byteSize: BigInt(manifest.snapshotByteSize),
+      createdAtSeconds: manifest.createdAtSeconds,
+    };
+    const state = verifyAndDeserializeSnapshot(bytes, record);
+    if (state.chainHeadHash !== manifest.snapshotStateChainHeadHash) {
+      throw new SnapshotManifestError(
+        `Snapshot state chainHeadHash '${state.chainHeadHash}' disagrees with manifest '${manifest.snapshotStateChainHeadHash}'`,
+        "MANIFEST_CONSENSUS_HASH_MISMATCH",
+      );
+    }
+    return { record, state };
   }
 
   // ==========================================================================

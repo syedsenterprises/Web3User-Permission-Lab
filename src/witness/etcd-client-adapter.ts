@@ -243,6 +243,38 @@ export interface IEtcdClientAdapter {
 // Helper Utilities
 // ============================================================================
 
+export function normalizeUint64ClusterId(
+  raw: string | number | bigint | undefined | null,
+): string | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (typeof raw === "bigint") {
+    if (raw <= 0n || raw > 18446744073709551615n) {
+      throw new EtcdAdapterError(`Invalid uint64 etcd clusterId: ${raw.toString()}`);
+    }
+    return raw.toString();
+  }
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw) || raw <= 0) {
+      throw new EtcdAdapterError(`Unsafe or invalid numeric etcd clusterId: ${String(raw)}`);
+    }
+    return String(raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^[1-9]\d{0,19}$/.test(trimmed)) {
+      throw new EtcdAdapterError(`Malformed etcd clusterId string: '${raw}'`);
+    }
+    const parsed = BigInt(trimmed);
+    if (parsed <= 0n || parsed > 18446744073709551615n) {
+      throw new EtcdAdapterError(`etcd clusterId out of uint64 bounds: '${raw}'`);
+    }
+    return trimmed;
+  }
+  throw new EtcdAdapterError(`Unsupported etcd clusterId type: ${typeof raw}`);
+}
+
 export function toBigInt(val: string | number | bigint | undefined | null, fieldName = "value"): bigint {
   if (val === undefined || val === null) return 0n;
   if (typeof val === "bigint") return val;
@@ -429,7 +461,7 @@ export class EtcdClientAdapter implements IEtcdClientAdapter {
       );
       return {
         healthy: true,
-        clusterId: response.header?.cluster_id,
+        clusterId: normalizeUint64ClusterId(response.header?.cluster_id),
         memberId: response.header?.member_id,
         revision: response.header ? toBigInt(response.header.revision) : undefined,
         raftTerm: response.header ? toBigInt(response.header.raft_term) : undefined,
@@ -688,7 +720,9 @@ export class EtcdClientAdapter implements IEtcdClientAdapter {
       });
 
       if (!observed) {
-        // F-03: Safe ambiguity resolution
+        // F-03 / Phase 3B-2A: Never infer CONFIRMED_FAILED from elapsed client deadline.
+        // Only an explicit caller authorization (e.g. after an atomic server-side fence)
+        // may confirm failure; otherwise return INDETERMINATE.
         if (options?.allowImmediateFailureConfirmation) {
           return {
             status: "CONFIRMED_FAILED",
@@ -696,25 +730,9 @@ export class EtcdClientAdapter implements IEtcdClientAdapter {
           };
         }
 
-        // Check if original proposal deadline has expired
-        if (
-          options?.originalTxnTimestamp !== undefined &&
-          options?.originalTxnDeadlineMs !== undefined
-        ) {
-          const elapsed = Date.now() - options.originalTxnTimestamp;
-          if (elapsed > options.originalTxnDeadlineMs) {
-            // Deadline has expired on the cluster; in-flight transaction cannot commit
-            return {
-              status: "CONFIRMED_FAILED",
-              details: `Probe key ${probeKey} does not exist in etcd and original proposal deadline (${options.originalTxnDeadlineMs}ms) expired ${elapsed - options.originalTxnDeadlineMs}ms ago`,
-            };
-          }
-        }
-
-        // Outcome cannot yet be safely confirmed; remain fail-closed INDETERMINATE
         return {
           status: "INDETERMINATE",
-          details: `Probe key ${probeKey} does not currently exist, but original transaction may still be in flight; cannot confirm failure before deadline expiration`,
+          details: `Probe key ${probeKey} does not currently exist in etcd; client timeout cannot prove non-commit (atomic server-side fence required)`,
         };
       }
 
