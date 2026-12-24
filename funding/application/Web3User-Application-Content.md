@@ -1,7 +1,7 @@
 # Web3User — .TECH Funding Application Questionnaire & Core Submission Content
 
 **Applicant Name:** Syed Shahed  
-**Organization / Entity:** Syed's Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
+**Organization / Entity:** Syeds Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
 **Email:** info@syedsenterprises.org  
 **Project Name:** Web3User Permission Lab  
 **Static Preview Domains:** [https://web3user.tech](https://web3user.tech) & [https://docs.web3user.tech](https://docs.web3user.tech) (identical static preview served via Cloudflare Worker `super-tree-7537`)  
