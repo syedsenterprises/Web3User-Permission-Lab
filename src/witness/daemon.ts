@@ -96,6 +96,7 @@ export interface StartedWitnessDaemon {
   config: WitnessDaemonConfig;
   pool: pg.Pool;
   server: StartedGrpcWitnessServer;
+  consensusCoordinator?: ConsensusCoordinator;
   shutdown: (signal?: string) => Promise<void>;
 }
 
@@ -477,6 +478,7 @@ export async function startWitnessDaemon(
   let etcdClient: IEtcdClientAdapter | null = null;
   let ownsEtcdClient = false;
   let consensusStore: PostgresConsensusStore | null = null;
+  let consensusCoordinator: ConsensusCoordinator | null = null;
 
   const consensusMode = config.consensusMode ?? "pg-only";
   const clusterId = config.clusterId ?? "default-cluster";
@@ -498,7 +500,6 @@ export async function startWitnessDaemon(
       ? deps.createSigner(config.signerConfig)
       : createWitnessSignerFromConfig(config.signerConfig);
 
-    let consensusCoordinator: ConsensusCoordinator | undefined;
     let consensusRecoveryCheck:
       | (() => Promise<{ ready: boolean; status: string; reason?: string }>)
       | undefined;
@@ -667,7 +668,7 @@ export async function startWitnessDaemon(
       enablePreTxAdmissionControl: config.enablePreTxAdmissionControl,
       clusterId,
       consensusMode,
-      consensusCoordinator,
+      consensusCoordinator: consensusCoordinator ?? undefined,
       etcdConsensusLeaseTtlSeconds,
     });
 
@@ -709,6 +710,9 @@ export async function startWitnessDaemon(
         console.log(JSON.stringify({ event: "witness_daemon_stopping", signal }));
         // Drain gRPC & HTTP servers and close signer/workers before closing owned consensus/pg resources.
         await server!.stop();
+        if (consensusCoordinator) {
+          consensusCoordinator.close();
+        }
         if (consensusStore) {
           await consensusStore.close();
         }
@@ -723,12 +727,21 @@ export async function startWitnessDaemon(
       return shutdownPromise;
     };
 
-    return { config, pool, server, shutdown };
+    return {
+      config,
+      pool,
+      server,
+      ...(consensusCoordinator ? { consensusCoordinator } : {}),
+      shutdown,
+    };
   } catch (err) {
     if (server) {
       await server.stop().catch(() => {});
     } else if (signer && typeof signer.close === "function") {
       await signer.close().catch(() => {});
+    }
+    if (consensusCoordinator) {
+      consensusCoordinator.close();
     }
     if (consensusStore) {
       await consensusStore.close().catch(() => {});

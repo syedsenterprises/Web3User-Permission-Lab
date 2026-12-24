@@ -18,6 +18,7 @@ import {
   ConsensusProposalIndeterminateError,
 } from "../../src/witness/consensus-coordinator.js";
 import { PostgresConsensusStore } from "../../src/witness/consensus-store.js";
+import { getEpochLogPrefix } from "../../src/witness/cross-store-recovery.js";
 import {
   computeCanonicalPayloadHash,
   computeCanonicalWindowId,
@@ -67,7 +68,7 @@ class InMemoryEtcdAdapter implements IEtcdClientAdapter {
   async connect(): Promise<void> {}
   async close(): Promise<void> {}
   async healthCheck(): Promise<EtcdHealthStatus> {
-    return { healthy: !this.unavailable, revision: this.revision };
+    return { healthy: !this.unavailable, revision: this.revision, clusterId: "1234567890123456789" };
   }
   async get(key: string, _options?: EtcdGetOptions): Promise<EtcdKeyValue | null> {
     if (this.unavailable) throw new EtcdUnavailableError("Simulated etcd unavailable");
@@ -623,17 +624,655 @@ describe("BLK-05 Phase 3B-2C: ConsensusCoordinator", () => {
         ),
         committedAtSeconds: 1_700_000_000,
         canonicalizationVersion: 2 as const,
+          payload: {
+            ticketId: "tkt-missing",
+            epochId: ep,
+            authorizationId: "auth-missing",
+            bindingDigest: "bind-missing",
+            policyId: "pol-missing",
+            policyRevision: 1,
+            debitedAmount: 1n,
+            budgetWindows: [],
+          },
+        };
+      }
+  });
+
+  it("BLK-06.5: bounded transient PG retries (55P03/40P01/40001), rollback, no duplicate settlement, exhaustion, non-retryable, and shutdown/cancellation", async () => {
+    const { dbName, pool } = await createDb("blk065");
+    try {
+      const clusterId = "cl-blk065";
+      const epochId = "ep-blk065";
+      const etcd = new InMemoryEtcdAdapter();
+      const store = new PostgresConsensusStore({ pool, clusterId, enforceStrictAccumulatorProjection: true });
+      const coord = new ConsensusCoordinator({
+        clusterId,
+        etcd,
+        consensusStore: store,
+        maxPgSerializationRetries: 2,
+      });
+
+      await pool.query(
+        `INSERT INTO witness_epochs (epoch_id, epoch_height, created_at_seconds) VALUES ($1, 1, 1700000000)`,
+        [epochId],
+      );
+
+      await coord.proposeAndCommit({
+        epochId,
+        epochHeight: 1,
+        raftTerm: 1n,
+        commandType: "EPOCH_INITIALIZE",
+        proposalIdentityKey: "init-blk065",
+        payload: { epochId, epochHeight: 1, sequenceFloor: 0n, createdSeconds: 1700000000 } satisfies EpochInitializePayload,
+      });
+
+      const polDef = makePolicyDef("pol-65", 1, "1000");
+      await coord.proposeAndCommit({
+        epochId,
+        epochHeight: 1,
+        raftTerm: 1n,
+        commandType: "POLICY_UPDATE",
+        proposalIdentityKey: "pol-65-1",
         payload: {
-          ticketId: "tkt-missing",
-          epochId: ep,
-          authorizationId: "auth-missing",
-          bindingDigest: "bind-missing",
-          policyId: "pol-missing",
+          policyId: "pol-65",
+          revision: 1,
+          policyHash: computeCanonicalPayloadHash(JSON.parse(polDef), 2),
+          definitionJson: polDef,
+        } satisfies PolicyUpdatePayload,
+      });
+
+      const winId = computeCanonicalWindowId(clusterId, "pol-65", "DAILY", 1700000000);
+      await pool.query(
+        `INSERT INTO witness_accumulators (window_id, cluster_id, policy_id, policy_revision, window_type, window_start, current_amount, held_amount, max_limit)
+         VALUES ($1, $2, 'pol-65', 1, 'DAILY', 1700000000, 0, 500, 1000)`,
+        [winId, clusterId],
+      );
+
+      const seedTicket = async (idx: number, amount: number) => {
+        const ticketId = `tkt-65-${idx}`;
+        const authId = `auth-65-${idx}`;
+        const intentId = `int-65-${idx}`;
+        const digest = `sha256:${String(idx).repeat(64).slice(0, 64)}`;
+        await pool.query(
+          `INSERT INTO witness_tickets (ticket_id, authorization_id, epoch_id, state, binding_digest, expires_at_seconds, created_at_seconds, updated_at_seconds, policy_id, policy_revision, window_id, requested_amount)
+           VALUES ($1, $2, $3, 'COMMITTING_SIGNING_PENDING', $4, 1700086400, 1700000000, 1700000000, 'pol-65', 1, $5, $6)`,
+          [ticketId, authId, epochId, digest, winId, amount],
+        );
+        await pool.query(
+          `INSERT INTO witness_signing_outbox (intent_id, ticket_id, epoch_id, sequence_number, preimage, status, fencing_generation, created_at_seconds, updated_at_seconds)
+           VALUES ($1, $2, $3, $4, 'pre', 'SIGNING', 1, 1700000000, 1700000000)`,
+          [intentId, ticketId, epochId, idx],
+        );
+        return { ticketId, authId, intentId, digest, seq: String(idx), chain: `chain-65-${idx}`, amount };
+      };
+
+      const makePgErr = (code: string, wrapped = false) => {
+        const inner = Object.assign(new Error(`Simulated PG ${code}`), { code });
+        return wrapped ? Object.assign(new Error(`Wrapped ${code}`), { originalError: inner }) : inner;
+      };
+
+      // 1, 5, 6. SQLSTATE 55P03 (twice) -> full TX rollback before each retry, single etcd commit, then clean PG settlement
+      const logPrefix = getEpochLogPrefix(clusterId, epochId);
+      const t1 = await seedTicket(1, 100);
+      const logCountBeforeT1 = (await etcd.getRange(logPrefix)).length;
+      let t1Attempts = 0;
+      const res55p03 = await coord.proposeAndCommit({
+        epochId,
+        epochHeight: 1,
+        raftTerm: 1n,
+        commandType: "TICKET_COMMIT",
+        proposalIdentityKey: t1.ticketId,
+        payload: {
+          ticketId: t1.ticketId,
+          epochId,
+          authorizationId: t1.authId,
+          bindingDigest: t1.digest,
+          policyId: "pol-65",
           policyRevision: 1,
-          debitedAmount: 1n,
-          budgetWindows: [],
+          debitedAmount: BigInt(t1.amount),
+          budgetWindows: [{ windowType: "DAILY", windowStart: 1700000000, cumulativeSpentAfter: 100n, maxLimit: 1000n }],
+        } satisfies TicketCommitPayload,
+        expectedReceipt: {
+          ticketId: t1.ticketId,
+          authorizationId: t1.authId,
+          bindingDigest: t1.digest,
+          epochId,
+          sequenceNumber: t1.seq,
+          receiptChainHash: t1.chain,
+        },
+        onBeforePgCommit: async (client) => {
+          t1Attempts += 1;
+          // Partial write inside failed attempt must be rolled back before next retry
+          await client.query(`UPDATE witness_tickets SET state = 'COMMITTED', sequence_number = $1 WHERE ticket_id = $2`, [Number(t1.seq), t1.ticketId]);
+          await client.query(
+            `INSERT INTO witness_audit_log (ticket_id, authorization_id, action, from_state, to_state, actor_id, details)
+             VALUES ($1, $2, 'RetryProbe', 'COMMITTING_SIGNING_PENDING', 'COMMITTED', 'test', '{}')`,
+            [t1.ticketId, t1.authId],
+          );
+          if (t1Attempts <= 2) {
+            throw makePgErr("55P03");
+          }
+          await client.query(`UPDATE witness_accumulators SET held_amount = held_amount - $1 WHERE window_id = $2`, [t1.amount, winId]);
+          await client.query(`UPDATE witness_signing_outbox SET status = 'COMPLETED' WHERE intent_id = $1`, [t1.intentId]);
+          await client.query(
+            `INSERT INTO witness_receipts (ticket_id, authorization_id, epoch_id, sequence_number, witness_timestamp_seconds, binding_digest, signature, receipt_json, receipt_chain_hash)
+             VALUES ($1, $2, $3, $4, 1700000000, $5, $6, '{}', $7)`,
+            [t1.ticketId, t1.authId, epochId, Number(t1.seq), t1.digest, Buffer.from("sig"), t1.chain],
+          );
+        },
+      });
+      expect(t1Attempts).toBe(3);
+      expect(res55p03.pgSerializationRetriesUsed).toBe(2);
+      const logCountAfterT1 = (await etcd.getRange(logPrefix)).length;
+      expect(logCountAfterT1).toBe(logCountBeforeT1 + 1);
+      const auditCountT1 = await pool.query(`SELECT COUNT(*)::int AS cnt FROM witness_audit_log WHERE ticket_id = $1`, [t1.ticketId]);
+      expect(auditCountT1.rows[0].cnt).toBe(1);
+      const recCountT1 = await pool.query(`SELECT COUNT(*)::int AS cnt FROM witness_receipts WHERE ticket_id = $1`, [t1.ticketId]);
+      expect(recCountT1.rows[0].cnt).toBe(1);
+      const accAfterT1 = await pool.query(`SELECT current_amount, held_amount FROM witness_accumulators WHERE window_id = $1`, [winId]);
+      expect(String(accAfterT1.rows[0].current_amount)).toBe("100");
+      expect(String(accAfterT1.rows[0].held_amount)).toBe("400");
+
+      // Reconcile same already-committed entry -> idempotent, zero duplicate settlement
+      const dupReconcile = await coord.reconcileCommittedEntry(res55p03.entry, {
+        expectedReceipt: {
+          ticketId: t1.ticketId,
+          authorizationId: t1.authId,
+          bindingDigest: t1.digest,
+          epochId,
+          sequenceNumber: t1.seq,
+          receiptChainHash: t1.chain,
+        },
+      });
+      expect(dupReconcile.duplicateDetected).toBe(true);
+      expect(dupReconcile.pgSerializationRetriesUsed).toBe(0);
+
+      // 2. Wrapped SQLSTATE 40P01 deadlock -> bounded retry succeeds with rollback
+      const t2 = await seedTicket(2, 100);
+      let t2Attempts = 0;
+      const res40p01 = await coord.proposeAndCommit({
+        epochId,
+        epochHeight: 1,
+        raftTerm: 1n,
+        commandType: "TICKET_COMMIT",
+        proposalIdentityKey: t2.ticketId,
+        payload: {
+          ticketId: t2.ticketId,
+          epochId,
+          authorizationId: t2.authId,
+          bindingDigest: t2.digest,
+          policyId: "pol-65",
+          policyRevision: 1,
+          debitedAmount: BigInt(t2.amount),
+          budgetWindows: [{ windowType: "DAILY", windowStart: 1700000000, cumulativeSpentAfter: 200n, maxLimit: 1000n }],
+        } satisfies TicketCommitPayload,
+        expectedReceipt: {
+          ticketId: t2.ticketId,
+          authorizationId: t2.authId,
+          bindingDigest: t2.digest,
+          epochId,
+          sequenceNumber: t2.seq,
+          receiptChainHash: t2.chain,
+        },
+        onBeforePgCommit: async (client) => {
+          t2Attempts += 1;
+          await client.query(`UPDATE witness_tickets SET state = 'COMMITTED', sequence_number = $1 WHERE ticket_id = $2`, [Number(t2.seq), t2.ticketId]);
+          if (t2Attempts === 1) {
+            throw makePgErr("40P01", true);
+          }
+          await client.query(`UPDATE witness_accumulators SET held_amount = held_amount - $1 WHERE window_id = $2`, [t2.amount, winId]);
+          await client.query(`UPDATE witness_signing_outbox SET status = 'COMPLETED' WHERE intent_id = $1`, [t2.intentId]);
+          await client.query(
+            `INSERT INTO witness_receipts (ticket_id, authorization_id, epoch_id, sequence_number, witness_timestamp_seconds, binding_digest, signature, receipt_json, receipt_chain_hash)
+             VALUES ($1, $2, $3, $4, 1700000000, $5, $6, '{}', $7)`,
+            [t2.ticketId, t2.authId, epochId, Number(t2.seq), t2.digest, Buffer.from("sig"), t2.chain],
+          );
+        },
+      });
+      expect(t2Attempts).toBe(2);
+      expect(res40p01.pgSerializationRetriesUsed).toBe(1);
+
+      // 3. Retry exhaustion on persistent 55P03 (maxPgSerializationRetries = 2 -> 3 attempts)
+      const t3 = await seedTicket(3, 100);
+      let t3Attempts = 0;
+      await expect(
+        coord.proposeAndCommit({
+          epochId,
+          epochHeight: 1,
+          raftTerm: 1n,
+          commandType: "TICKET_COMMIT",
+          proposalIdentityKey: t3.ticketId,
+          payload: {
+            ticketId: t3.ticketId,
+            epochId,
+            authorizationId: t3.authId,
+            bindingDigest: t3.digest,
+            policyId: "pol-65",
+            policyRevision: 1,
+            debitedAmount: BigInt(t3.amount),
+            budgetWindows: [{ windowType: "DAILY", windowStart: 1700000000, cumulativeSpentAfter: 300n, maxLimit: 1000n }],
+          } satisfies TicketCommitPayload,
+          onBeforePgCommit: async (client) => {
+            t3Attempts += 1;
+            await client.query(`UPDATE witness_tickets SET state = 'COMMITTED', sequence_number = $1 WHERE ticket_id = $2`, [Number(t3.seq), t3.ticketId]);
+            throw makePgErr("55P03");
+          },
+        }),
+      ).rejects.toMatchObject({ code: "55P03" });
+      expect(t3Attempts).toBe(3);
+      expect(coord.getAdvisoryCursorCache().epochId).toBeNull();
+      const t3Row = await pool.query(`SELECT state FROM witness_tickets WHERE ticket_id = $1`, [t3.ticketId]);
+      expect(t3Row.rows[0].state).toBe("COMMITTING_SIGNING_PENDING");
+
+      // Reconcile committed etcd entry for t3 cleanly once contention clears (no duplicate etcd proposal)
+      const etcdCountBeforeT3Rec = (await etcd.getRange(logPrefix)).length;
+      const t3Kv = (await etcd.getRange(logPrefix))
+        .map((kv) => ({ rec: JSON.parse(kv.value), modRevision: kv.modRevision }))
+        .find((x) => x.rec.payload?.ticketId === t3.ticketId)!;
+      const t3CommittedEntry = t3Kv.rec;
+      await coord.reconcileCommittedEntry(
+        {
+          epochId,
+          appLogIndex: BigInt(t3CommittedEntry.appLogIndex),
+          raftTerm: BigInt(t3CommittedEntry.raftTerm),
+          commandType: "TICKET_COMMIT",
+          proposalId: t3CommittedEntry.proposalId,
+          payloadHash: t3CommittedEntry.payloadHash,
+          canonicalizationVersion: t3CommittedEntry.canonicalizationVersion,
+          committedAtSeconds: t3CommittedEntry.committedAtSeconds,
+          payload: {
+            ticketId: t3.ticketId,
+            epochId,
+            authorizationId: t3.authId,
+            bindingDigest: t3.digest,
+            policyId: "pol-65",
+            policyRevision: 1,
+            debitedAmount: BigInt(t3.amount),
+            budgetWindows: [{ windowType: "DAILY", windowStart: 1700000000, cumulativeSpentAfter: 300n, maxLimit: 1000n }],
+          },
+          physicalCursor: { etcdRevision: t3Kv.modRevision, subIndex: 0 },
+        },
+        {
+          expectedReceipt: {
+            ticketId: t3.ticketId,
+            authorizationId: t3.authId,
+            bindingDigest: t3.digest,
+            epochId,
+            sequenceNumber: t3.seq,
+            receiptChainHash: t3.chain,
+          },
+          onBeforePgCommit: async (client) => {
+            await client.query(`UPDATE witness_accumulators SET held_amount = held_amount - $1 WHERE window_id = $2`, [t3.amount, winId]);
+            await client.query(`UPDATE witness_tickets SET state = 'COMMITTED', sequence_number = $1 WHERE ticket_id = $2`, [Number(t3.seq), t3.ticketId]);
+            await client.query(`UPDATE witness_signing_outbox SET status = 'COMPLETED' WHERE intent_id = $1`, [t3.intentId]);
+            await client.query(
+              `INSERT INTO witness_receipts (ticket_id, authorization_id, epoch_id, sequence_number, witness_timestamp_seconds, binding_digest, signature, receipt_json, receipt_chain_hash)
+               VALUES ($1, $2, $3, $4, 1700000000, $5, $6, '{}', $7)`,
+              [t3.ticketId, t3.authId, epochId, Number(t3.seq), t3.digest, Buffer.from("sig"), t3.chain],
+            );
+          },
+        },
+      );
+      expect((await etcd.getRange(logPrefix)).length).toBe(etcdCountBeforeT3Rec);
+
+      // 4. Non-retryable PG error (22P02) fails immediately with 0 retries
+      const t4 = await seedTicket(4, 100);
+      let t4Attempts = 0;
+      await expect(
+        coord.proposeAndCommit({
+          epochId,
+          epochHeight: 1,
+          raftTerm: 1n,
+          commandType: "TICKET_COMMIT",
+          proposalIdentityKey: t4.ticketId,
+          payload: {
+            ticketId: t4.ticketId,
+            epochId,
+            authorizationId: t4.authId,
+            bindingDigest: t4.digest,
+            policyId: "pol-65",
+            policyRevision: 1,
+            debitedAmount: BigInt(t4.amount),
+            budgetWindows: [{ windowType: "DAILY", windowStart: 1700000000, cumulativeSpentAfter: 400n, maxLimit: 1000n }],
+          } satisfies TicketCommitPayload,
+          onBeforePgCommit: async () => {
+            t4Attempts += 1;
+            throw makePgErr("22P02");
+          },
+        }),
+      ).rejects.toMatchObject({ code: "22P02" });
+      expect(t4Attempts).toBe(1);
+
+      // Recover authoritative state after t4's non-retryable rollback and reconcile t4 entry
+      const t4Kv = (await etcd.getRange(logPrefix))
+        .map((kv) => ({ rec: JSON.parse(kv.value), modRevision: kv.modRevision }))
+        .find((x) => x.rec.payload?.ticketId === t4.ticketId)!;
+      const t4Entry = t4Kv.rec;
+      const t4ConsensusEntry = {
+        epochId,
+        appLogIndex: BigInt(t4Entry.appLogIndex),
+        raftTerm: BigInt(t4Entry.raftTerm),
+        commandType: "TICKET_COMMIT" as const,
+        proposalId: t4Entry.proposalId,
+        payloadHash: t4Entry.payloadHash,
+        canonicalizationVersion: t4Entry.canonicalizationVersion,
+        committedAtSeconds: t4Entry.committedAtSeconds,
+        payload: {
+          ticketId: t4.ticketId,
+          epochId,
+          authorizationId: t4.authId,
+          bindingDigest: t4.digest,
+          policyId: "pol-65",
+          policyRevision: 1,
+          debitedAmount: BigInt(t4.amount),
+          budgetWindows: [{ windowType: "DAILY", windowStart: 1700000000, cumulativeSpentAfter: 400n, maxLimit: 1000n }],
+        },
+        physicalCursor: { etcdRevision: t4Kv.modRevision, subIndex: 0 },
+      };
+
+      // 8a. AbortSignal cancels retry backoff immediately without extra PG attempts
+      const ac = new AbortController();
+      let abortAttempts = 0;
+      await expect(
+        coord.reconcileCommittedEntry(t4ConsensusEntry, {
+          signal: ac.signal,
+          onBeforePgCommit: async () => {
+            abortAttempts += 1;
+            setTimeout(() => ac.abort(new Error("caller-aborted")), 1);
+            throw makePgErr("55P03");
+          },
+        }),
+      ).rejects.toThrow(/caller-aborted/);
+      expect(abortAttempts).toBe(1);
+
+      // 8b. Coordinator shutdown (close()) aborts retry backoff immediately and blocks subsequent calls
+      let closeAttempts = 0;
+      await expect(
+        coord.reconcileCommittedEntry(t4ConsensusEntry, {
+          onBeforePgCommit: async () => {
+            closeAttempts += 1;
+            setTimeout(() => coord.close(), 1);
+            throw makePgErr("55P03");
+          },
+        }),
+      ).rejects.toThrow(/ConsensusCoordinator is closed/);
+      expect(closeAttempts).toBe(1);
+      expect(coord.isClosed()).toBe(true);
+      await expect(coord.reconcileCommittedEntry(t4ConsensusEntry)).rejects.toThrow(/ConsensusCoordinator is closed/);
+    } finally {
+      await destroyDb(dbName, pool);
+    }
+  });
+
+  it("BLK-06.7: cancellation propagation across refreshAuthoritativeCursor, CAS retry, backoff, and post-etcd recovery", async () => {
+    const { dbName, pool } = await createDb("blk067");
+    try {
+      const clusterId = "cl-blk067";
+      const epochId = "ep-blk067";
+      const etcd = new InMemoryEtcdAdapter();
+      const storeA = new PostgresConsensusStore({ pool, clusterId, enforceStrictAccumulatorProjection: true });
+      const coordA = new ConsensusCoordinator({ clusterId, etcd, consensusStore: storeA });
+
+      await pool.query(
+        `INSERT INTO witness_epochs (epoch_id, epoch_height, created_at_seconds) VALUES ($1, 1, 1700000000)`,
+        [epochId],
+      );
+
+      await coordA.proposeAndCommit({
+        epochId,
+        epochHeight: 1,
+        raftTerm: 1n,
+        commandType: "EPOCH_INITIALIZE",
+        proposalIdentityKey: "init-67",
+        payload: { epochId, epochHeight: 1, sequenceFloor: 0n, createdSeconds: 1700000000 } satisfies EpochInitializePayload,
+      });
+
+      const polDef = makePolicyDef("pol-67", 1, "1000");
+      await coordA.proposeAndCommit({
+        epochId,
+        epochHeight: 1,
+        raftTerm: 1n,
+        commandType: "POLICY_UPDATE",
+        proposalIdentityKey: "pol-67-1",
+        payload: {
+          policyId: "pol-67",
+          revision: 1,
+          policyHash: computeCanonicalPayloadHash(JSON.parse(polDef), 2),
+          definitionJson: polDef,
+        } satisfies PolicyUpdatePayload,
+      });
+
+      // Helper to seed PG state at index 1 while etcd advances to index 2 (replica ahead)
+      const storeB = new PostgresConsensusStore({ pool, clusterId, enforceStrictAccumulatorProjection: true });
+      await storeB.recover(epochId);
+      // Force storeB behind etcd by keeping storeB at index 2 while coordA commits index 3 in etcd only?
+      // Better: reset storeB by creating a fresh cluster ep-67-lag with PG at 1 and etcd at 2
+      const lagClusterId = "cl-lag67";
+      const lagEpochId = "ep-lag67";
+      const storeLagA = new PostgresConsensusStore({ pool, clusterId: lagClusterId });
+      const coordLagA = new ConsensusCoordinator({ clusterId: lagClusterId, etcd, consensusStore: storeLagA });
+      await pool.query(
+        `INSERT INTO witness_epochs (epoch_id, epoch_height, created_at_seconds) VALUES ($1, 2, 1700000000)`,
+        [lagEpochId],
+      );
+      await coordLagA.proposeAndCommit({
+        epochId: lagEpochId,
+        epochHeight: 2,
+        raftTerm: 1n,
+        commandType: "EPOCH_INITIALIZE",
+        proposalIdentityKey: "init-lag67",
+        payload: { epochId: lagEpochId, epochHeight: 2, sequenceFloor: 0n, createdSeconds: 1700000000 } satisfies EpochInitializePayload,
+      });
+
+      // 1. Abort during refreshAuthoritativeCursor() catch-up before PostgreSQL application
+      // Simulate committed etcd log index 2 written by replica A without updating PG (throw non-retryable after etcd commit)
+      const storeLagB = new PostgresConsensusStore({ pool, clusterId: lagClusterId });
+      await expect(
+        coordLagA.proposeAndCommit({
+          epochId: lagEpochId,
+          epochHeight: 2,
+          raftTerm: 1n,
+          commandType: "POLICY_UPDATE",
+          proposalIdentityKey: "pol-lag67-etcd-only",
+          payload: { policyId: "pol-lag", revision: 1, policyHash: "h-lag", definitionJson: "{}" },
+          onBeforePgCommit: async () => {
+            throw Object.assign(new Error("stop-after-etcd"), { code: "22P02" });
+          },
+        }),
+      ).rejects.toThrow(/stop-after-etcd/);
+
+      let lagBApplyCount = 0;
+      const origApplyLagB = storeLagB.applyEntry.bind(storeLagB);
+      storeLagB.applyEntry = (async (entry, opts) => {
+        lagBApplyCount += 1;
+        return origApplyLagB(entry, opts);
+      }) as typeof storeLagB.applyEntry;
+
+      const acRefresh = new AbortController();
+      const refreshEtcd: IEtcdClientAdapter = {
+        ...etcd,
+        healthCheck: etcd.healthCheck.bind(etcd),
+        getRange: etcd.getRange.bind(etcd),
+        put: etcd.put.bind(etcd),
+        delete: etcd.delete.bind(etcd),
+        deleteRange: etcd.deleteRange.bind(etcd),
+        connect: etcd.connect.bind(etcd),
+        close: etcd.close.bind(etcd),
+        txn: etcd.txn.bind(etcd),
+        watch: etcd.watch.bind(etcd),
+        recoverAmbiguousTxn: etcd.recoverAmbiguousTxn.bind(etcd),
+        get: async (key, opts) => {
+          const kv = await etcd.get(key, opts);
+          if (key.includes(`/epochs/${lagEpochId}/log/`)) {
+            acRefresh.abort(new Error("abort-during-cursor-refresh"));
+          }
+          return kv;
         },
       };
+      const coordLagB = new ConsensusCoordinator({ clusterId: lagClusterId, etcd: refreshEtcd, consensusStore: storeLagB });
+      await expect(
+        coordLagB.proposeAndCommit({
+          epochId: lagEpochId,
+          epochHeight: 2,
+          raftTerm: 1n,
+          commandType: "POLICY_UPDATE",
+          proposalIdentityKey: "pol-lag67-next",
+          payload: { policyId: "pol-lag2", revision: 1, policyHash: "h-lag2", definitionJson: "{}" },
+          signal: acRefresh.signal,
+        }),
+      ).rejects.toThrow(/abort-during-cursor-refresh/);
+      expect(lagBApplyCount).toBe(0);
+
+      // Reconcile the lag epoch cleanly once cancellation is not active
+      const recLag = await coordLagB.reconcileCommittedEpoch(lagEpochId);
+      expect(recLag.appliedCount).toBe(1);
+
+      // 2. Abort deterministically during PostgreSQL retry backoff
+      let backoffApplyAttempts = 0;
+      const acBackoff = new AbortController();
+      const origApplyA = storeA.applyEntry.bind(storeA);
+      storeA.applyEntry = (async (entry, opts) => {
+        backoffApplyAttempts += 1;
+        if (backoffApplyAttempts === 1) {
+          queueMicrotask(() => acBackoff.abort(new Error("abort-in-pg-backoff")));
+          throw Object.assign(new Error("Simulated 55P03"), { code: "55P03" });
+        }
+        return origApplyA(entry, opts);
+      }) as typeof storeA.applyEntry;
+
+      await expect(
+        coordA.proposeAndCommit({
+          epochId,
+          epochHeight: 1,
+          raftTerm: 1n,
+          commandType: "POLICY_UPDATE",
+          proposalIdentityKey: "pol-67-backoff",
+          payload: { policyId: "pol-67-b", revision: 1, policyHash: "hb", definitionJson: "{}" },
+          signal: acBackoff.signal,
+        }),
+      ).rejects.toThrow(/abort-in-pg-backoff/);
+      expect(backoffApplyAttempts).toBe(1);
+      storeA.applyEntry = origApplyA;
+      // Recover the etcd-committed pol-67-backoff entry cleanly
+      const recBackoff = await coordA.reconcileCommittedEpoch(epochId);
+      expect(recBackoff.appliedCount).toBe(1);
+
+      // 3. Abort during etcd CAS conflict retry (before next refreshAuthoritativeCursor / commitEntry)
+      const acCas = new AbortController();
+      let casAttempts = 0;
+      const casAbortEtcd: IEtcdClientAdapter = {
+        ...etcd,
+        get: etcd.get.bind(etcd),
+        getRange: etcd.getRange.bind(etcd),
+        put: etcd.put.bind(etcd),
+        delete: etcd.delete.bind(etcd),
+        deleteRange: etcd.deleteRange.bind(etcd),
+        healthCheck: etcd.healthCheck.bind(etcd),
+        connect: etcd.connect.bind(etcd),
+        close: etcd.close.bind(etcd),
+        watch: etcd.watch.bind(etcd),
+        recoverAmbiguousTxn: etcd.recoverAmbiguousTxn.bind(etcd),
+        txn: () => {
+          const b: IEtcdTxnBuilder = {
+            if: () => b,
+            and: () => b,
+            then: () => b,
+            else: () => b,
+            commit: async () => {
+              casAttempts += 1;
+              acCas.abort(new Error("abort-during-cas-retry"));
+              return { succeeded: false, revision: etcd.revision, responses: [] };
+            },
+          };
+          return b;
+        },
+      };
+      const coordCas = new ConsensusCoordinator({ clusterId, etcd: casAbortEtcd, consensusStore: storeA, maxCasRetries: 3 });
+      await expect(
+        coordCas.proposeAndCommit({
+          epochId,
+          epochHeight: 1,
+          raftTerm: 1n,
+          commandType: "POLICY_UPDATE",
+          proposalIdentityKey: "pol-67-cas-abort",
+          payload: { policyId: "pol-67-c", revision: 1, policyHash: "hc", definitionJson: "{}" },
+          signal: acCas.signal,
+        }),
+      ).rejects.toThrow(/abort-during-cas-retry/);
+      expect(casAttempts).toBe(1);
+
+      // 4 & 7. Cancellation after etcd commit but before PostgreSQL settlement -> does NOT advance cache,
+      // does NOT touch PG, never re-proposes, and remains deterministically recoverable via reconcileCommittedEpoch
+      const acPostEtcd = new AbortController();
+      let postEtcdCommitCount = 0;
+      let postEtcdPgCalls = 0;
+      const origApplyPost = storeA.applyEntry.bind(storeA);
+      storeA.applyEntry = (async (entry, opts) => {
+        postEtcdPgCalls += 1;
+        return origApplyPost(entry, opts);
+      }) as typeof storeA.applyEntry;
+
+      const postEtcdEtcd: IEtcdClientAdapter = {
+        ...etcd,
+        get: etcd.get.bind(etcd),
+        getRange: etcd.getRange.bind(etcd),
+        put: etcd.put.bind(etcd),
+        delete: etcd.delete.bind(etcd),
+        deleteRange: etcd.deleteRange.bind(etcd),
+        healthCheck: etcd.healthCheck.bind(etcd),
+        connect: etcd.connect.bind(etcd),
+        close: etcd.close.bind(etcd),
+        watch: etcd.watch.bind(etcd),
+        recoverAmbiguousTxn: etcd.recoverAmbiguousTxn.bind(etcd),
+        txn: () => {
+          const innerTxn = etcd.txn();
+          const b: IEtcdTxnBuilder = {
+            if: (c) => { innerTxn.if(c); return b; },
+            and: (c) => { innerTxn.and(c); return b; },
+            then: (...ops) => { innerTxn.then(...ops); return b; },
+            else: (...ops) => { innerTxn.else(...ops); return b; },
+            commit: async () => {
+              const res = await innerTxn.commit();
+              if (res.succeeded) {
+                postEtcdCommitCount += 1;
+                acPostEtcd.abort(new Error("abort-after-etcd-commit"));
+              }
+              return res;
+            },
+          };
+          return b;
+        },
+      };
+      const coordPost = new ConsensusCoordinator({ clusterId, etcd: postEtcdEtcd, consensusStore: storeA });
+      const logPrefix67 = getEpochLogPrefix(clusterId, epochId);
+      const logCountBeforePost = (await etcd.getRange(logPrefix67)).length;
+
+      await expect(
+        coordPost.proposeAndCommit({
+          epochId,
+          epochHeight: 1,
+          raftTerm: 1n,
+          commandType: "POLICY_UPDATE",
+          proposalIdentityKey: "pol-67-post-etcd",
+          payload: { policyId: "pol-67-post", revision: 1, policyHash: "hpost", definitionJson: "{}" },
+          signal: acPostEtcd.signal,
+        }),
+      ).rejects.toThrow(/abort-after-etcd-commit/);
+
+      expect(postEtcdCommitCount).toBe(1);
+      expect(postEtcdPgCalls).toBe(0);
+      expect(coordPost.getAdvisoryCursorCache().epochId).toBeNull();
+      expect((await etcd.getRange(logPrefix67)).length).toBe(logCountBeforePost + 1);
+      expect((await storeA.recover(epochId)).policies.has("pol-67-post")).toBe(false);
+
+      storeA.applyEntry = origApplyPost;
+      const recovered = await coordPost.reconcileCommittedEpoch(epochId);
+      expect(recovered.appliedCount).toBe(1);
+      // Still only 1 etcd log entry (never re-proposed)
+      expect((await etcd.getRange(logPrefix67)).length).toBe(logCountBeforePost + 1);
+      expect((await storeA.recover(epochId)).policies.has("pol-67-post")).toBe(true);
+    } finally {
+      await destroyDb(dbName, pool);
     }
   });
 });

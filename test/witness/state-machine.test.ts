@@ -843,6 +843,12 @@ describe("Milestone 13-D Stage 2-B.1: Pure State Machine Reducer Suite", () => {
       })
     );
 
+    const policyDef = {
+      schemaVersion: 1,
+      policyId: "policy-immutable-01",
+      revision: 1,
+      windowLimits: { DAILY: "1000" },
+    };
     const policyRes = ConsensusStateMachine.apply(
       initRes.state,
       makeEntry<PolicyUpdatePayload>({
@@ -852,8 +858,8 @@ describe("Milestone 13-D Stage 2-B.1: Pure State Machine Reducer Suite", () => {
         payload: {
           policyId: "policy-immutable-01",
           revision: 1,
-          policyHash: "hash-pol-imm",
-          definitionJson: JSON.stringify({ maxAmount: 1000 }),
+          policyHash: computeCanonicalPayloadHash(policyDef, 2),
+          definitionJson: JSON.stringify(policyDef),
         },
       })
     );

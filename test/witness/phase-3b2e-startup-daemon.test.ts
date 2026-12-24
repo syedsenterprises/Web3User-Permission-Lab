@@ -1854,4 +1854,87 @@ describe("BLK-05 Phase 3B-2E: Startup Recovery, Daemon Wiring & Consensus-Aware 
       await endManagedTestPool(pool);
     }
   });
+
+  it("39-40 (BLK-06.7). Daemon shutdown closes consensusCoordinator, interrupts pending backoff, and supports repeated shutdown", async () => {
+    const { pool, dbUrl } = await createFreshDb();
+    const etcd = new InMemoryEtcdAdapter();
+    const clusterId = "c-blk067-daemon";
+    const epochId = "epoch-blk067-daemon";
+    const signer = new LocalEd25519WitnessSigner("witness-3b2e-test");
+
+    const seedStore = new PostgresConsensusStore({ pool, clusterId });
+    const seedCoord = new ConsensusCoordinator({ clusterId, etcd, consensusStore: seedStore });
+    await seedEpochAndPolicy(pool, seedCoord, epochId, signer.getPublicKeyHex(), "pol-1", "1000");
+    await pool.query(
+      `INSERT INTO witness_trusted_keys (cluster_id, epoch_id, witness_id, public_key_hex, key_fingerprint, bootstrap_trust_digest, activated_at_seconds, source_log_index)
+       VALUES ($1, $2, $3, $4, $5, $6, 1700000000, 1)`,
+      [
+        clusterId,
+        epochId,
+        signer.getWitnessId(),
+        signer.getPublicKeyHex(),
+        createHash("sha256").update(Buffer.from(signer.getPublicKeyHex(), "hex")).digest("hex"),
+        "a".repeat(64),
+      ],
+    );
+
+    const cfg = loadWitnessDaemonConfigFromEnv({
+      ...baseDaemonEnv(dbUrl),
+      WITNESS_GRPC_PORT: "0",
+      WITNESS_HEALTH_PORT: "0",
+      WITNESS_SKIP_DEPENDENCY_CHECK: "true",
+      WITNESS_DISABLE_LEASE_SWEEPER: "true",
+      WITNESS_CONSENSUS_MODE: "etcd-consensus",
+      WITNESS_CLUSTER_ID: clusterId,
+      WITNESS_EPOCH_ID: epochId,
+      WITNESS_ETCD_ENDPOINTS: "http://127.0.0.1:2379",
+    });
+
+    const daemon = await startWitnessDaemon(cfg, {
+      pool,
+      ownsPool: false,
+      etcdClient: etcd,
+      ownsEtcdClient: true,
+    });
+
+    const coord = daemon.consensusCoordinator;
+    expect(coord).toBeDefined();
+    expect(coord!.isClosed()).toBe(false);
+
+    // Trigger coordinator retry backoff via transient 55P03 and verify daemon.shutdown() interrupts it cleanly
+    let enteredRetryAttempt = false;
+    let resolveBackoffWait!: () => void;
+    const backoffEntered = new Promise<void>((res) => {
+      resolveBackoffWait = res;
+    });
+
+    const pendingOp = coord!
+      .proposeAndCommit({
+        epochId,
+        epochHeight: 1,
+        raftTerm: 1n,
+        commandType: "POLICY_UPDATE",
+        proposalIdentityKey: "pol-67-daemon-shutdown",
+        payload: { policyId: "pol-daemon-67", revision: 1, policyHash: "hd67", definitionJson: "{}" },
+        onBeforePgCommit: async () => {
+          enteredRetryAttempt = true;
+          queueMicrotask(() => resolveBackoffWait());
+          throw Object.assign(new Error("Simulated 55P03 during daemon run"), { code: "55P03" });
+        },
+      })
+      .catch((err) => err);
+
+    await backoffEntered;
+    expect(enteredRetryAttempt).toBe(true);
+
+    // Repeated/concurrent shutdown calls succeed cleanly and close the coordinator
+    await Promise.all([daemon.shutdown("BLK067_1"), daemon.shutdown("BLK067_2")]);
+    await expect(daemon.shutdown("BLK067_3")).resolves.toBeUndefined();
+
+    expect(coord!.isClosed()).toBe(true);
+    const pendingOutcome = await pendingOp;
+    expect(pendingOutcome).toBeInstanceOf(Error);
+    expect((pendingOutcome as Error).message).toMatch(/ConsensusCoordinator is closed/);
+    expect(etcd.closed).toBe(true);
+  });
 });

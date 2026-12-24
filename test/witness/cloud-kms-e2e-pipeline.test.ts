@@ -157,8 +157,20 @@ describe("Milestone 13-D Phase D2: Cloud KMS E2E Pipeline & Recovery Suite (FN-S
       testDir = createTestDirectory();
       // Ensure each test has a fresh epoch with last_sequence_number = 0
       await createFreshEpoch();
-      // Reset budget accumulators to prevent test pollution
-      await pool.query("TRUNCATE TABLE witness_accumulators");
+      // Reset unreferenced budget accumulators to prevent test pollution while preserving FK integrity
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF to_regclass(format('%I.witness_quarantine_records', current_schema())) IS NOT NULL THEN
+            DELETE FROM witness_accumulators a
+            WHERE NOT EXISTS (
+              SELECT 1 FROM witness_quarantine_records q WHERE q.window_id = a.window_id
+            );
+          ELSE
+            DELETE FROM witness_accumulators;
+          END IF;
+        END $$;
+      `);
     });
 
     afterEach(() => {

@@ -78,7 +78,7 @@ export interface ConsensusCoordinatorConfig {
   readonly writer?: EtcdConsensusLogWriter;
   /** Maximum CAS-refresh retries after anchor CAS conflict (default 3, capped at 3). */
   readonly maxCasRetries?: number;
-  /** Maximum PostgreSQL SQLSTATE 40001 serialization retries (default 5). */
+  /** Maximum PostgreSQL transient error retries (40001, 55P03, 40P01; default 5). */
   readonly maxPgSerializationRetries?: number;
   readonly etcdTimeoutMs?: number;
 }
@@ -102,6 +102,8 @@ export interface ProposeAndCommitInput<T extends ConsensusCommandType = Consensu
   ) => Promise<void>;
   /** Expected receipt metadata for strict duplicate TICKET_COMMIT verification. */
   readonly expectedReceipt?: ConsensusExpectedReceipt;
+  /** Optional cancellation signal checked before proposals/retries and during backoff. */
+  readonly signal?: AbortSignal;
 }
 
 export interface ProposeAndCommitResult {
@@ -119,12 +121,20 @@ export interface AdvisoryCursorCache {
   readonly nextAppLogIndex: bigint | null;
 }
 
-function isPgSerializationFailure(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as Record<string, unknown>;
-  if (e.code === PG_SQLSTATE.SERIALIZATION_FAILURE) return true;
-  if (e.originalError && typeof e.originalError === "object") {
-    return (e.originalError as Record<string, unknown>).code === PG_SQLSTATE.SERIALIZATION_FAILURE;
+const RETRYABLE_PG_SQLSTATES: ReadonlySet<string> = new Set([
+  PG_SQLSTATE.SERIALIZATION_FAILURE, // 40001
+  PG_SQLSTATE.LOCK_NOT_AVAILABLE, // 55P03
+  PG_SQLSTATE.DEADLOCK_DETECTED, // 40P01
+]);
+
+function isTransientPgRetryableError(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 4 && cur && typeof cur === "object"; depth++) {
+    const code = (cur as Record<string, unknown>).code;
+    if (typeof code === "string" && RETRYABLE_PG_SQLSTATES.has(code)) {
+      return true;
+    }
+    cur = (cur as Record<string, unknown>).originalError ?? (cur as Record<string, unknown>).cause;
   }
   return false;
 }
@@ -158,6 +168,8 @@ export class ConsensusCoordinator {
 
   // In-process FIFO mutex (local optimization only; NOT a distributed leadership lock)
   private mutexTail: Promise<void> = Promise.resolve();
+  private closed = false;
+  private readonly closeWaiters = new Set<() => void>();
 
   // Strictly advisory cache; never authoritative
   private cachedEpochId: string | null = null;
@@ -212,6 +224,60 @@ export class ConsensusCoordinator {
     };
   }
 
+  public isClosed(): boolean {
+    return this.closed;
+  }
+
+  public close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const wake of [...this.closeWaiters]) {
+      wake();
+    }
+    this.closeWaiters.clear();
+  }
+
+  private assertNotClosedOrAborted(signal?: AbortSignal): void {
+    if (this.closed) {
+      throw new Error("ConsensusCoordinator is closed");
+    }
+    if (signal?.aborted) {
+      const reason = signal.reason;
+      throw reason instanceof Error ? reason : new Error(`Operation cancelled: ${String(reason ?? "AbortError")}`);
+    }
+  }
+
+  private async sleepBackoff(delayMs: number, signal?: AbortSignal): Promise<void> {
+    this.assertNotClosedOrAborted(signal);
+    if (delayMs <= 0) return;
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        this.closeWaiters.delete(onCancel);
+        signal?.removeEventListener("abort", onCancel);
+      };
+      const onCancel = () => {
+        cleanup();
+        try {
+          this.assertNotClosedOrAborted(signal);
+          reject(new Error("ConsensusCoordinator backoff cancelled"));
+        } catch (err) {
+          reject(err);
+        }
+      };
+      this.closeWaiters.add(onCancel);
+      signal?.addEventListener("abort", onCancel, { once: true });
+      timer = setTimeout(() => {
+        cleanup();
+        resolve();
+      }, delayMs);
+    });
+  }
+
   private invalidateAdvisoryCache(): void {
     this.cachedEpochId = null;
     this.cachedAnchorModRevision = null;
@@ -240,12 +306,15 @@ export class ConsensusCoordinator {
   private async refreshAuthoritativeCursor(
     epochId: string,
     commandType?: ConsensusCommandType,
+    signal?: AbortSignal,
   ): Promise<{
     expectedAnchorModRevision: bigint;
     nextAppLogIndex: bigint;
     etcdClusterId?: string;
   }> {
+    this.assertNotClosedOrAborted(signal);
     const pgState = await this.consensusStore.recover(epochId);
+    this.assertNotClosedOrAborted(signal);
     const pgRaft = await this.consensusStore.getRaftState(epochId);
     const pgEtcdClusterId = normalizeUint64ClusterId(pgRaft?.etcdClusterId);
     if (pgState.lastAppliedAppIndex > 0n && !pgEtcdClusterId) {
@@ -316,11 +385,13 @@ export class ConsensusCoordinator {
     if (anchor.epochId === epochId && anchorIndex > pgState.lastAppliedAppIndex) {
       // Catch up PostgreSQL from committed etcd log entries written by another replica
       for (let idx = pgState.lastAppliedAppIndex + 1n; idx <= anchorIndex; idx += 1n) {
+        this.assertNotClosedOrAborted(signal);
         const logKey = getConsensusLogKey(this.clusterId, epochId, idx);
         const logKv = await this.etcd.get(logKey, {
           serializable: false,
           timeoutMs: this.etcdTimeoutMs,
         });
+        this.assertNotClosedOrAborted(signal);
         if (!logKv) {
           throw new Error(`Missing etcd consensus log key '${logKey}' during CAS refresh`);
         }
@@ -353,6 +424,7 @@ export class ConsensusCoordinator {
             },
           },
           {},
+          signal,
         );
       }
     }
@@ -390,6 +462,7 @@ export class ConsensusCoordinator {
     computeCanonicalPayloadHash(input.payload, canonVersion);
 
     return this.withMutex(async () => {
+      this.assertNotClosedOrAborted(input.signal);
       let casRetriesUsed = 0;
 
       // Initialize advisory cursor from cache if matching epoch, otherwise refresh from etcd+PG
@@ -405,11 +478,12 @@ export class ConsensusCoordinator {
           etcdClusterId: this.cachedEtcdClusterId,
         };
       } else {
-        cursor = await this.refreshAuthoritativeCursor(input.epochId, input.commandType);
+        cursor = await this.refreshAuthoritativeCursor(input.epochId, input.commandType, input.signal);
       }
 
       let writerResult;
       while (true) {
+        this.assertNotClosedOrAborted(input.signal);
         try {
           writerResult = await this.writer.commitEntry({
             epochId: input.epochId,
@@ -444,7 +518,8 @@ export class ConsensusCoordinator {
               );
             }
             casRetriesUsed += 1;
-            cursor = await this.refreshAuthoritativeCursor(input.epochId, input.commandType);
+            this.assertNotClosedOrAborted(input.signal);
+            cursor = await this.refreshAuthoritativeCursor(input.epochId, input.commandType, input.signal);
             continue;
           }
 
@@ -464,6 +539,7 @@ export class ConsensusCoordinator {
             refreshAuthoritativeStateOnDuplicate: true,
             etcdClusterId: cursor.etcdClusterId,
           },
+          input.signal,
         );
 
         // Update advisory cache ONLY after both etcd AND PostgreSQL succeed
@@ -489,23 +565,29 @@ export class ConsensusCoordinator {
 
   /**
    * Applies or reconciles an already-committed consensus entry into PostgreSQL
-   * with bounded SQLSTATE 40001 serialization retries and strict receipt verification.
+   * with bounded transient PostgreSQL error retries (40001, 55P03, 40P01) and strict receipt verification.
    */
   public async reconcileCommittedEntry(
     entry: CommittedConsensusEntry,
     options: {
       readonly onBeforePgCommit?: ProposeAndCommitInput["onBeforePgCommit"];
       readonly expectedReceipt?: ConsensusExpectedReceipt;
+      readonly signal?: AbortSignal;
     } = {},
   ): Promise<{ pgSerializationRetriesUsed: number; duplicateDetected: boolean }> {
     return this.withMutex(async () => {
+      this.assertNotClosedOrAborted(options.signal);
       try {
-        const { applyResult, pgRetriesUsed } = await this.applyToPostgresWithRetry(entry, {
-          onBeforePgCommit: options.onBeforePgCommit,
-          expectedReceipt: options.expectedReceipt,
-          requireReceiptOnDuplicateCommit: entry.commandType === "TICKET_COMMIT",
-          refreshAuthoritativeStateOnDuplicate: true,
-        });
+        const { applyResult, pgRetriesUsed } = await this.applyToPostgresWithRetry(
+          entry,
+          {
+            onBeforePgCommit: options.onBeforePgCommit,
+            expectedReceipt: options.expectedReceipt,
+            requireReceiptOnDuplicateCommit: entry.commandType === "TICKET_COMMIT",
+            refreshAuthoritativeStateOnDuplicate: true,
+          },
+          options.signal,
+        );
         return {
           pgSerializationRetriesUsed: pgRetriesUsed,
           duplicateDetected: Boolean(applyResult.duplicateDetected),
@@ -647,8 +729,12 @@ export class ConsensusCoordinator {
    * Serialized, idempotent catch-up of committed etcd log entries for `epochId`
    * into PostgreSQL via PostgresConsensusStore (no second projection writer).
    */
-  public async reconcileCommittedEpoch(epochId: string): Promise<{ appliedCount: number }> {
+  public async reconcileCommittedEpoch(
+    epochId: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<{ appliedCount: number }> {
     return this.withMutex(async () => {
+      this.assertNotClosedOrAborted(options.signal);
       const pgState = await this.consensusStore.recover(epochId);
       const epochPrefix = getEpochLogPrefix(this.clusterId, epochId);
       const logKvs = await this.etcd.getRange(epochPrefix, {
@@ -719,6 +805,7 @@ export class ConsensusCoordinator {
             },
           },
           {},
+          options.signal,
         );
         appliedCount++;
       }
@@ -737,15 +824,19 @@ export class ConsensusCoordinator {
       readonly refreshAuthoritativeStateOnDuplicate?: boolean;
       readonly etcdClusterId?: string;
     },
+    signal?: AbortSignal,
   ) {
     let pgRetriesUsed = 0;
     while (true) {
+      this.assertNotClosedOrAborted(signal);
       try {
         const applyResult = await this.consensusStore.applyEntry(entry, applyOptions);
         return { applyResult, pgRetriesUsed };
       } catch (err) {
-        if (isPgSerializationFailure(err) && pgRetriesUsed < this.maxPgSerializationRetries) {
+        if (isTransientPgRetryableError(err) && pgRetriesUsed < this.maxPgSerializationRetries) {
+          const delayMs = Math.min(250, Math.floor(15 * Math.pow(2, pgRetriesUsed) + Math.random() * 15));
           pgRetriesUsed += 1;
+          await this.sleepBackoff(delayMs, signal);
           continue;
         }
         throw err;

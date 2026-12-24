@@ -69,7 +69,7 @@ class InMemoryEtcdAdapter implements IEtcdClientAdapter {
   async connect(): Promise<void> {}
   async close(): Promise<void> {}
   async healthCheck(): Promise<EtcdHealthStatus> {
-    return { healthy: !this.unavailable, revision: this.revision };
+    return { healthy: !this.unavailable, revision: this.revision, clusterId: "1234567890123456789" };
   }
   async get(key: string, _options?: EtcdGetOptions): Promise<EtcdKeyValue | null> {
     if (this.unavailable) throw new EtcdUnavailableError("Simulated etcd unavailable");

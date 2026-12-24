@@ -1371,19 +1371,21 @@ describe("Milestone 13-D: D1 Backend Foundation (PostgreSQL 16 Witness Store)", 
         IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'web3user_app') THEN
           CREATE ROLE web3user_app WITH LOGIN PASSWORD '${TEST_FIXTURE_APP_ROLE_PASSWORD}';
         END IF;
+
+        -- Reassign every witness_* table in public (including Migration 007-015 tables) to web3user_admin
+        DECLARE
+          rec RECORD;
+        BEGIN
+          FOR rec IN
+            SELECT tablename
+            FROM pg_tables
+            WHERE schemaname = 'public' AND tablename LIKE 'witness_%'
+          LOOP
+            EXECUTE format('ALTER TABLE public.%I OWNER TO web3user_admin', rec.tablename);
+          END LOOP;
+        END;
       END $$;
 
-      ALTER TABLE IF EXISTS witness_epochs OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_tickets OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_accumulators OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_signing_outbox OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_receipts OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_audit_log OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_sequence_gaps OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_consensus_log OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_raft_state OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_revocation_state OWNER TO web3user_admin;
-      ALTER TABLE IF EXISTS witness_revoked_certificates OWNER TO web3user_admin;
       ALTER SEQUENCE IF EXISTS witness_sequence_seq OWNER TO web3user_admin;
 
       GRANT USAGE ON SCHEMA public TO web3user_app;
