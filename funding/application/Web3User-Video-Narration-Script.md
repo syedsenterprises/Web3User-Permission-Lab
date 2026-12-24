@@ -2,7 +2,7 @@
 
 **Project:** Web3User Permission Lab ([web3user.tech](https://web3user.tech))  
 **Founder:** Syed Shahed  
-**Organization / Entity:** Syed's Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
+**Organization / Entity:** Syeds Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
 **Date:** 28 November 2026
 
 ---
@@ -10,7 +10,7 @@
 ## Part 1: Slide-by-Slide Narration Script (10–12 Minutes Full Deck Presentation)
 
 ### Slide 1: Cover (0:00 – 0:50)
-*"Welcome, evaluators and partners. I am Syed Shahed, founder of Syed's Enterprises. Today, I am proud to present Web3User Permission Lab—an off-chain transaction authorization and policy governance SDK for Node.js and TypeScript.
+*"Welcome, evaluators and partners. I am Syed Shahed, founder of Syeds Enterprises. Today, I am proud to present Web3User Permission Lab—an off-chain transaction authorization and policy governance SDK for Node.js and TypeScript.
 
 In the Web3 ecosystem, software applications must move capital programmatically. Yet giving automated software direct access to unconstrained private keys creates severe security exposure. Web3User establishes deterministic, pre-execution cryptographic guardrails that enforce recipient whitelists, per-action spending limits, cumulative time budgets, and single-use replay protection before transactions are signed. You can explore our live technology right now at web3user.tech."*
 
@@ -85,7 +85,7 @@ As unvalidated operating hypotheses, our customer mix models:
 Web3User is uniquely an open-core, developer-first SDK that embeds directly into Node.js, connects to developer-owned Cloud KMS keys, and provides verifiable policy governance."*
 
 ### Slide 11: Founder & Milestone-Based Roadmap (9:25 – 10:15)
-*"I am Syed Shahed, solo founder of Syed's Enterprises. I have architected and implemented Web3User from its initial policy evaluator to hardware Cloud KMS signing adapters and consensus state reducers.
+*"I am Syed Shahed, solo founder of Syeds Enterprises. I have architected and implemented Web3User from its initial policy evaluator to hardware Cloud KMS signing adapters and consensus state reducers.
 Our upcoming roadmap is strictly milestone-driven:
 - Completed & Merged on main: Milestones 0 through 13-C.1, FN-SEC-01 (AWS/GCP KMS adapters verified in CI via mock contracts), 13-D Stage 2-B.1 (In-Memory Consensus Reducer), Stage 2-B.2 (Consensus Persistence & Compaction, PR #2, BLK-01 closed), and Stage 2-B.3 (3-node real-etcd test harness, loopback fault proxy, and AWS S3 adapter, PR #9, 22f02e5 — not a production Raft cluster).
 - Q1 2027: Production hardening across open blockers BLK-02–BLK-07, BLK-09, and BLK-12.
@@ -107,16 +107,16 @@ Thank you for your time and consideration. Explore our live interactive playgrou
 
 **Title:** Web3User Permission Lab — 2.5-Minute Founder Overview & Live Demo  
 **Speaker:** Syed Shahed, Founder & Lead Architect  
-**Entity:** Syed's Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
+**Entity:** Syeds Enterprises (Solo Venture &middot; [syedsenterprises.org](https://syedsenterprises.org/))  
 **Setting:** Split-screen format (Founder video in corner + crisp browser screen recording of `web3user.tech`).
 
 ---
 
 ### [0:00 – 0:35] Introduction & The Core Problem
 **Visual:** Founder on camera, transitioning to `web3user.tech` hero section.  
-**On-Screen Text:** *Syed Shahed &middot; Founder, Syed's Enterprises &middot; Web3User Permission Lab*  
+**On-Screen Text:** *Syed Shahed &middot; Founder, Syeds Enterprises &middot; Web3User Permission Lab*  
 **Founder Voiceover:**
-> *"Hi, I'm Syed Shahed, founder of Syed's Enterprises. In Web3 today, security is failing predominantly at the infrastructure and control-plane layer.
+> *"Hi, I'm Syed Shahed, founder of Syeds Enterprises. In Web3 today, security is failing predominantly at the infrastructure and control-plane layer.
 > 
 > According to TRM Labs, out of $2.87 Billion stolen across hacks and exploits in 2025, over 76%—or $2.2 Billion—resulted from infrastructure attacks: private key theft, seed phrase compromises, API key leaks, and access control breaches, far exceeding smart contract coding bugs within hacks. Furthermore, Chainalysis reported that total crypto theft surpassed $3.4 Billion in 2025 across all vectors, alongside 158,000 personal-wallet compromise incidents affecting at least 80,000 unique victims (distinct from total theft across all vectors).
 > 
