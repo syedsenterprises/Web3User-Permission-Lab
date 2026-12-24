@@ -19,7 +19,7 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Web3User Permission Lab — off-chain permission and authorization governance">
 <meta property="article:author" content="Syed Shahed">
-<meta property="article:modified_time" content="2026-12-17">
+<meta property="article:modified_time" content="2026-12-24">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Web3User Engineering Roadmap &amp; Status (2026)">
 <meta name="twitter:description" content="M0-M13-D milestones, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and open production gates.">
@@ -47,7 +47,7 @@
         "@id": "https://web3user.tech/docs/roadmap#webpage"
       },
       "inLanguage": "en",
-      "dateModified": "2026-12-17",
+      "dateModified": "2026-12-24",
       "image": {
         "@type": "ImageObject",
         "url": "https://web3user.tech/og-card.png",
@@ -69,7 +69,7 @@
           "name": "What is the current Web3User status?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "As of 13 December 2026, Stages 5I.63-5I.67 and M1/M1-DOC-01 are complete. Restricted non-production beta is CONDITIONAL GO subject to Stage A gates; unrestricted production is NO-GO, and Web3User is assessed at 21% production-ready."
+            "text": "As of 24 December 2026, Stages 5I.63-5I.67 and M1/M1-DOC-01 are complete. Restricted non-production beta is CONDITIONAL GO subject to Stage A gates; unrestricted production is NO-GO, and Web3User is assessed at 21% production-ready."
           }
         },
         {
@@ -85,7 +85,7 @@
           "name": "What is the next engineering focus?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The current focus is BLK-05 cross-store DR validation across SQLite, PostgreSQL, etcd, and snapshots."
+            "text": "BLK-05 Gate B Stage 2A (Migration 015 Rev 6) formally closed 24 December 2026; Migration 016 and production deployment remain unauthorized."
           }
         }
       ]
@@ -181,8 +181,8 @@ p,li,td,th{color:var(--muted)}table{width:100%;border-collapse:collapse;margin:1
   </nav>
   <main>
     <h1>Web3User Engineering Roadmap &amp; Status</h1>
-    <p style="font-size:.92rem">By <a href="https://syedsenterprises.org/" target="_blank" rel="noopener noreferrer">Syed Shahed</a>, Syeds Enterprises &middot; Last updated 17 December 2026 &middot; Status: 21% production-ready, unrestricted production NO-GO (no independent security audit yet).</p>
-    <p>Snapshot (13 December 2026): Stages 5I.63&ndash;5I.67 (sandbox KMS/alerting, Witness daemon, Docker runtime, local <code>kubeadm</code> probes) and M1/M1-DOC-01 are complete. <strong>Restricted non-production beta:</strong> CONDITIONAL GO (Stage A gates required). <strong>Unrestricted production:</strong> NO-GO (current engineering focus: <code>BLK-05</code> cross-store DR validation, <strong>NOT YET VALIDATED END-TO-END</strong>).</p>
+    <p style="font-size:.92rem">By <a href="https://syedsenterprises.org/" target="_blank" rel="noopener noreferrer">Syed Shahed</a>, Syeds Enterprises &middot; Last updated 24 December 2026 &middot; Status: 21% production-ready, unrestricted production NO-GO (no independent security audit yet).</p>
+    <p>Snapshot (24 December 2026): Stages 5I.63&ndash;5I.67 (sandbox KMS/alerting, Witness daemon, Docker runtime, local <code>kubeadm</code> probes) and M1/M1-DOC-01 are complete. <strong>Restricted non-production beta:</strong> CONDITIONAL GO (Stage A gates required). <strong>Unrestricted production:</strong> NO-GO (BLK-05 Gate B Stage 2A (Migration 015 Rev 6) formally closed 24 December 2026; Migration 016 and production deployment remain unauthorized).</p>
     <h2>Milestone &amp; Workstream Summary</h2>
     <table>
       <thead><tr><th>Workstream</th><th>Status</th><th>Verification</th></tr></thead>
@@ -203,11 +203,11 @@ p,li,td,th{color:var(--muted)}table{width:100%;border-collapse:collapse;margin:1
     </ul>
     <h2>Frequently Asked Questions</h2>
     <h3>What is the current Web3User status?</h3>
-    <p>As of 13 December 2026, Stages 5I.63-5I.67 and M1/M1-DOC-01 are complete. Restricted non-production beta is CONDITIONAL GO subject to Stage A gates; unrestricted production is NO-GO, and Web3User is assessed at 21% production-ready.</p>
+    <p>As of 24 December 2026, Stages 5I.63-5I.67 and M1/M1-DOC-01 are complete. Restricted non-production beta is CONDITIONAL GO subject to Stage A gates; unrestricted production is NO-GO, and Web3User is assessed at 21% production-ready.</p>
     <h3>What blocks Web3User production use?</h3>
     <p>Open gates include BLK-05 cross-store disaster-recovery validation (not yet validated end-to-end), air-gapped backup-key ceremony, production PostgreSQL/etcd high availability, live S3/GCS validation, a 24-hour operational baseline, and an independent commercial security audit.</p>
     <h3>What is the next engineering focus?</h3>
-    <p>The current focus is BLK-05 cross-store DR validation across SQLite, PostgreSQL, etcd, and snapshots.</p>
+    <p>BLK-05 Gate B Stage 2A (Migration 015 Rev 6) formally closed 24 December 2026; Migration 016 and production deployment remain unauthorized.</p>
     <h2>Related Resources</h2>
     <ul>
       <li><a href="/">Web3User Permission Lab home and policy evaluator demo</a></li>
