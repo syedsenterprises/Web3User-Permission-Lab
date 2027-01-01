@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+<title>Web3User Permission Lab — Updates</title>
+<link>https://web3user.tech/</link>
+<description>Updates from Web3User Permission Lab, an off-chain permission governance project by Syeds Enterprises. Item dates are the pages' sitemap lastmod dates.</description>
+<atom:link href="https://web3user.tech/feed.xml" rel="self" type="application/rss+xml"/>
+<lastBuildDate>Thu, 24 Dec 2026 00:00:00 +0000</lastBuildDate>
+<language>en</language>
+<item>
+<title>Web3User Permission Lab — Off-Chain Permission Governance</title>
+<link>https://web3user.tech/</link>
+<guid isPermaLink="true">https://web3user.tech/</guid>
+<pubDate>Thu, 24 Dec 2026 00:00:00 +0000</pubDate>
+<description>Web3User Permission Lab status 24 December 2026: BLK-05 Gate B Stage 2A (Migration 015 Rev 6) formally closed; 21% production-ready, unrestricted production NO-GO, no independent security audit yet. By Syeds Enterprises.</description>
+</item>
+<item>
+<title>Web3User Technical Whitepaper — Off-Chain Auth</title>
+<link>https://web3user.tech/docs/whitepaper</link>
+<guid isPermaLink="true">https://web3user.tech/docs/whitepaper</guid>
+<pubDate>Thu, 24 Dec 2026 00:00:00 +0000</pubDate>
+<description>Web3User Permission Lab technical whitepaper: deterministic policy evaluation, Ed25519 V3 authorization binding, replay protection, and witness architecture.</description>
+</item>
+<item>
+<title>Web3User Engineering Roadmap &amp; Status (2026)</title>
+<link>https://web3user.tech/docs/roadmap</link>
+<guid isPermaLink="true">https://web3user.tech/docs/roadmap</guid>
+<pubDate>Thu, 24 Dec 2026 00:00:00 +0000</pubDate>
+<description>Web3User Permission Lab engineering roadmap: M0-M13-D milestones, FN-SEC-01 Cloud KMS qualification, BLK-02 revocation freshness, and open production gates.</description>
+</item>
+<item>
+<title>Web3User System Architecture &amp; Mindmap</title>
+<link>https://web3user.tech/docs/architecture</link>
+<guid isPermaLink="true">https://web3user.tech/docs/architecture</guid>
+<pubDate>Thu, 24 Dec 2026 00:00:00 +0000</pubDate>
+<description>Web3User Permission Lab system architecture: core policy engine, SQLite WAL persistence, PostgreSQL gRPC mTLS witness, etcd consensus harness, and KMS signers.</description>
+</item>
+</channel>
+</rss>
